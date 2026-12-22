@@ -72,6 +72,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.sqrt
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.hazeEffect
+
+@Composable
+fun TopBarHazeBand(
+    hazeState: HazeState,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.hazeEffect(hazeState) {
+            style = HazeStyle(tints = emptyList(), noiseFactor = 0f)
+            progressive = HazeProgressive.verticalGradient(startIntensity = 1f, endIntensity = 0f)
+        }
+    )
+}
 
 @Composable
 fun HapticSlider(
@@ -86,6 +103,10 @@ fun HapticSlider(
     val source = interactionSource ?: remember { MutableInteractionSource() }
     val totalPositions = if (steps > 0) steps + 2 else 100
     var lastS by remember { mutableIntStateOf((v * totalPositions).toInt()) }
+    val sliderState = rememberSliderState(value = v, steps = steps)
+    LaunchedEffect(v) {
+        if (sliderState.value != v) sliderState.value = v
+    }
 
     // 检测拖动开始/结束
     LaunchedEffect(source) {
@@ -102,12 +123,15 @@ fun HapticSlider(
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (l.isNotEmpty()) { Text(text = l, color = c, fontWeight = FontWeight.Bold, modifier = Modifier.width(24.dp)) }
         Slider(
-            value = v,
+            state = sliderState,
+            onValueChange = { newVal ->
+                val cur = (newVal * totalPositions).toInt()
+                if (cur != lastS) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); lastS = cur }
+                onV(newVal)
+            },
             interactionSource = source,
-            onValueChange = { val cur = (it * totalPositions).toInt(); if (cur != lastS) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); lastS = cur }; onV(it) },
             colors = SliderDefaults.colors(thumbColor = c, activeTrackColor = c),
-            modifier = Modifier.weight(1f),
-            steps = steps
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -657,7 +681,7 @@ fun TutorialOverlay(
                 val g2Path = androidx.compose.ui.graphics.Path().apply {
                     val p = (1.4f * g2RadiusPx).coerceAtMost(minOf(w, h) / 2f)
                     val safeRadius = p / 1.4f
-                    val c = 0.45f * safeRadius
+                    val c = ThemeSettings.g2Curvature * safeRadius
                     moveTo(pl + p, pt)
                     lineTo(pr - p, pt)
                     cubicTo(pr - c, pt, pr, pt + c, pr, pt + p)

@@ -17,9 +17,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -63,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -178,7 +182,15 @@ fun CalibrationScreen(onExit: () -> Unit) {
     val brYAnim = remember { Animatable(ThemeSettings.radiusBRY) }
 
     // G2 平滑圆角状态管理开关
-    var isG2Enabled by remember { mutableStateOf(prefs.getBoolean("is_g2_enabled", false)) }
+    // 首次使用校准车间（从未保存过配置）且系统默认曲线为柔弧时，默认开启 G2 平滑并选柔弧；
+    // 已经用过校准车间的（保存过 G2/联动设置）沿用自己保存的设置。
+    // 注意不能用 r_tl / use_custom_radius：OOBE 进入校准步骤和设置页开关都会写它们，不代表用过校准车间
+    var isG2Enabled by remember { mutableStateOf(ThemeSettings.isG2Enabled(prefs)) }
+    // 平滑曲线的曲线族（soft = 柔弧，g2 = 原 G2 曲率）与 G2 预设，保存并应用时才落盘
+    var g2CurveKind by remember { mutableStateOf(ThemeSettings.loadG2CurveKind(prefs)) }
+    var g2Curvature by remember { mutableStateOf(ThemeSettings.normalizeG2Curvature(prefs.getFloat("g2_curvature", 0.45f))) }
+    // G2 菜单锚定弹层
+    val g2MenuState = rememberG2CurveMenuState()
     var isLinked by remember { mutableStateOf(prefs.getBoolean("calibration_is_linked", true)) }
     var activeSection by remember { mutableStateOf<Int?>(0) }
     var pinnedSections by remember { mutableStateOf(setOf<Int>()) }
@@ -265,7 +277,9 @@ fun CalibrationScreen(onExit: () -> Unit) {
         val top = strokeOffset
         val right = width - strokeOffset
         val bottom = height - strokeOffset
-        val p = if (isG2Enabled) 1.4f else 1f
+        val p = if (isG2Enabled) {
+            if (g2CurveKind == ThemeSettings.G2_CURVE_SOFT) 5f / 3f else 1.4f
+        } else 1f
 
         return when (corner) {
             CalibrationCorner.TOP_LEFT -> Offset(left + p * (tlAnim.value + tlXAnim.value).coerceAtLeast(0f), top + p * (tlAnim.value + tlYAnim.value).coerceAtLeast(0f))
@@ -288,7 +302,9 @@ fun CalibrationScreen(onExit: () -> Unit) {
     }
 
     suspend fun applyDragAdjust(corner: CalibrationCorner, dragAmount: Offset) {
-        val factor = if (isG2Enabled) 1.4f else 1f
+        val factor = if (isG2Enabled) {
+            if (g2CurveKind == ThemeSettings.G2_CURVE_SOFT) 5f / 3f else 1.4f
+        } else 1f
         val localX = dragAmount.x * corner.signX / factor
         val localY = dragAmount.y * corner.signY / factor
 
@@ -410,38 +426,48 @@ fun CalibrationScreen(onExit: () -> Unit) {
             val blx = (blAnim.value + blXAnim.value).coerceAtLeast(0f)
             val bly = (blAnim.value + blYAnim.value).coerceAtLeast(0f)
 
-            drawPath(
-                path = Path().apply {
-                    if (isG2Enabled) {
-                        // 高精度 G2 连续曲率超椭圆数学重绘（使用单边双阶控制因子平滑消阶）
-                        val p = 1.4f  // 缓进斜率基数
-                        val c = 0.45f // 连续性平滑修正点
+            val borderPath: Path = when {
+                isG2Enabled && g2CurveKind == ThemeSettings.G2_CURVE_SOFT -> {
+                    // 柔弧：连续曲率（支持四角独立半径与 X/Y 修正）
+                    buildSoftBorderPath(
+                        L, T, R, B,
+                        floatArrayOf(tlx, trx, brx, blx),
+                        floatArrayOf(tly, tryY, bry, bly)
+                    )
+                }
+                isG2Enabled -> Path().apply {
+                    // G2：单段三次贝塞尔
+                    val p = 1.4f  // 缓进斜率基数
+                    val c = g2Curvature // 曲率控制点
 
-                        moveTo(L + p * tlx, T)
-                        lineTo(R - p * trx, T)
-                        // 右上角曲率衔接
-                        cubicTo(R - c * trx, T, R, T + c * tryY, R, T + p * tryY)
-                        lineTo(R, B - p * bry)
-                        // 右下角曲率衔接
-                        cubicTo(R, B - c * bry, R - c * brx, B, R - p * brx, B)
-                        lineTo(L + p * blx, B)
-                        // 左下角曲率衔接
-                        cubicTo(L + c * blx, B, L, B - c * bly, L, B - p * bly)
-                        lineTo(L, T + p * tly)
-                        // 左上角曲率衔接
-                        cubicTo(L, T + c * tly, L + c * tlx, T, L + p * tlx, T)
-                        close()
-                    } else {
-                        // 经典标准普通圆角（G1 衔接）
-                        addRoundRect(RoundRect(
-                            left = L, top = T, right = R, bottom = B,
-                            topLeftCornerRadius = CornerRadius(tlx, tly),
-                            topRightCornerRadius = CornerRadius(trx, tryY),
-                            bottomRightCornerRadius = CornerRadius(brx, bry),
-                            bottomLeftCornerRadius = CornerRadius(blx, bly)
-                        ))
-                    }
-                },
+                    moveTo(L + p * tlx, T)
+                    lineTo(R - p * trx, T)
+                    // 右上角曲率衔接
+                    cubicTo(R - c * trx, T, R, T + c * tryY, R, T + p * tryY)
+                    lineTo(R, B - p * bry)
+                    // 右下角曲率衔接
+                    cubicTo(R, B - c * bry, R - c * brx, B, R - p * brx, B)
+                    lineTo(L + p * blx, B)
+                    // 左下角曲率衔接
+                    cubicTo(L + c * blx, B, L, B - c * bly, L, B - p * bly)
+                    lineTo(L, T + p * tly)
+                    // 左上角曲率衔接
+                    cubicTo(L, T + c * tly, L + c * tlx, T, L + p * tlx, T)
+                    close()
+                }
+                else -> Path().apply {
+                    // 经典标准普通圆角（G1 衔接）
+                    addRoundRect(RoundRect(
+                        left = L, top = T, right = R, bottom = B,
+                        topLeftCornerRadius = CornerRadius(tlx, tly),
+                        topRightCornerRadius = CornerRadius(trx, tryY),
+                        bottomRightCornerRadius = CornerRadius(brx, bry),
+                        bottomLeftCornerRadius = CornerRadius(blx, bly)
+                    ))
+                }
+            }
+            drawPath(
+                path = borderPath,
                 color = Color.Red,
                 style = Stroke(width = strokeW)
             )
@@ -575,6 +601,8 @@ fun CalibrationScreen(onExit: () -> Unit) {
             )
 
             prefs.edit { putBoolean("is_g2_enabled", isG2Enabled) }
+            ThemeSettings.saveG2CurveKind(context, g2CurveKind)
+            ThemeSettings.saveG2Curvature(context, g2Curvature)
         }
 
         // 共享控制栏采用“占位 + 顶层实例”：占位跟随普通布局移动，
@@ -836,6 +864,7 @@ fun CalibrationScreen(onExit: () -> Unit) {
                     }
                 }
             }
+        }
 
             // 真正的共享控制栏脱离普通 Column，直接作为顶层交互层。
             Box(
@@ -856,6 +885,9 @@ fun CalibrationScreen(onExit: () -> Unit) {
                     modifier = Modifier.align(Alignment.TopCenter),
                     isLinked = isLinked,
                     isG2Enabled = isG2Enabled,
+                    g2Curvature = g2Curvature,
+                    g2CurveKind = g2CurveKind,
+                    g2MenuState = g2MenuState,
                     dragAdjustMode = dragAdjustMode,
                     onToggleLinked = {
                         isLinked = !isLinked
@@ -874,9 +906,22 @@ fun CalibrationScreen(onExit: () -> Unit) {
                             scope.launch { brYAnim.animateTo(tlYAnim.value, sliderSpec) }
                         }
                     },
-                    onToggleG2 = {
-                        isG2Enabled = !isG2Enabled
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onOpenG2Menu = { g2MenuState.openMenu() },
+                    onHoverG2Menu = { index -> g2MenuState.hoverIndex = index },
+                    onReleaseG2Menu = { index ->
+                        g2MenuState.hoverIndex = null
+                        // 只有选中才应用并收起；滑出/没选中松手时保持菜单打开
+                        if (index != null) {
+                            if (index == 0) {
+                                isG2Enabled = false
+                            } else {
+                                val preset = G2CurvePreset.entries[index - 1]
+                                isG2Enabled = true
+                                g2CurveKind = preset.kind
+                                preset.factor?.let { g2Curvature = it }
+                            }
+                            g2MenuState.closeToken++
+                        }
                     },
                     onToggleDirect = {
                         focusManager.clearFocus()
@@ -904,7 +949,6 @@ fun CalibrationScreen(onExit: () -> Unit) {
                     tutorialTargets = tutorialTargets
                 )
             }
-        }
 
 
         // 拖拽调整内容固定为一个居中的 210dp 高区域，不再参与普通参数区的布局计算。
@@ -1290,13 +1334,41 @@ fun CalibrationScreen(onExit: () -> Unit) {
                 }
             }
         }
+
+        G2CurveMenuHost(
+            state = g2MenuState,
+            isG2Enabled = isG2Enabled,
+            g2Curvature = g2Curvature,
+            g2CurveKind = g2CurveKind,
+            onSelect = { enabled, curveKind, factor ->
+                isG2Enabled = enabled
+                g2CurveKind = curveKind
+                g2Curvature = factor
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+        )
     }
+
+    // 教程高亮：G2 步骤若展开了菜单，把按钮和弹出菜单一起框进去；离开该步骤时自动收起菜单
+    val g2TutorialBounds: Rect? = run {
+        val button = tutorialTargets[1]
+        val menu = g2MenuState.geometry.panelBoundsInWindow
+        if (g2MenuState.open && menu != null) {
+            if (button != null) Rect(
+                minOf(button.left, menu.left),
+                minOf(button.top, menu.top),
+                maxOf(button.right, menu.right),
+                maxOf(button.bottom, menu.bottom)
+            ) else menu
+        } else button
+    }
+    val closeG2MenuForTutorial: () -> Unit = { g2MenuState.closeMenu() }
 
     // 普通教程：只负责首次进入校准页面的基础功能说明。
     if (tutorialActive) {
         val steps = listOf(
             "调节模式" to "点击可切换调节模式\n全局同步调节四角圆角一致，若您的屏幕四角曲率不同可切换为四角独立调节，该模式下可分别调整四个角至贴合手机屏幕圆角",
-            "G2 平滑圆角" to "开启后使用 G2 连续曲率算法，圆角线条更加圆润流畅，贴合屏幕物理曲率",
+            "G2 平滑圆角" to "开启后使用 G2 连续曲率算法，圆角线条更加圆润流畅，贴合屏幕物理曲率。点击可展开菜单选择曲率：柔弧（默认）/ 标准 / 贴角",
             "拖拽调整" to "点击这个手势按钮即可进入拖拽调整模式。进入后可以直接拖动四角控制点，不需要手动计算圆角数值",
             "基础圆角半径" to "您可通过拖动滑块、点击 +/- 按钮或点击数字输入数值调节屏幕四个角的圆角半径大小，并实时预览线条变化",
             "卡片与调节操作说明" to "长按卡片可固定，点击重置按钮可恢复默认，点击 +/- 按钮可 ± 0.1，长按 +/- 按钮可快速连续加减",
@@ -1317,11 +1389,15 @@ fun CalibrationScreen(onExit: () -> Unit) {
         TutorialOverlay(
             currentStep = tutorialStep,
             totalSteps = 7,
-            targetBounds = tutorialTargets[targetIndex],
+            targetBounds = if (targetIndex == 1) g2TutorialBounds else tutorialTargets[targetIndex],
             title = steps[tutorialStep].first,
             description = steps[tutorialStep].second,
-            onPrevious = if (tutorialStep > 0) ({ tutorialStep-- }) else null,
+            onPrevious = if (tutorialStep > 0) ({
+                if (tutorialStep == 1) closeG2MenuForTutorial()
+                tutorialStep--
+            }) else null,
             onNext = {
+                if (tutorialStep == 1) closeG2MenuForTutorial()
                 if (tutorialStep < 6) {
                     tutorialStep++
                 } else {
@@ -1330,6 +1406,7 @@ fun CalibrationScreen(onExit: () -> Unit) {
                 }
             },
             onSkip = {
+                if (tutorialStep == 1) closeG2MenuForTutorial()
                 tutorialActive = false
                 markTutorialShown(context)
             },
@@ -1342,7 +1419,7 @@ fun CalibrationScreen(onExit: () -> Unit) {
         val dragSteps = listOf(
             "四角控制点" to "进入拖拽调整后，屏幕四个角都会出现控制点。拖动对应控制点，就能直接贴合实际屏幕圆角",
             "全局同步调节" to "全局同步调节会让四个角保持一致，适合四角曲率基本相同的屏幕。需要分别贴合四个角时，可切换为四角独立调节分别调节",
-            "G2 平滑圆角" to "建议先开启 G2 平滑，再开始拖拽调整。开启后圆角曲线会更加连续，更贴合实际屏幕圆角",
+            "G2 平滑圆角" to "建议先开启 G2 平滑，再开始拖拽调整。点击按钮可展开菜单切换曲率：柔弧（默认）/ 标准 / 贴角",
             "拖拽调整" to "在拖拽调整模式下，点击这个手势按钮可退出拖拽调整模式回到卡片滑块调整模式",
             "选择调整方式" to "这里可以选择调整什么：全部调整、圆角半径、横向修正或纵向修正。“全部调整”一次拖动即可同时调整圆角半径与横纵修正，可先用它让线条轮廓大致贴合屏幕圆角，再用其它模式单独微调",
             "拖一下就能看到变化" to "把左上角控制点向屏幕内部拖动试试看。上方这一整块就是实际调整区域，轮廓会实时变化，不需要计算数值，直接拖拽调整至与手机屏幕圆角贴合",
@@ -1363,12 +1440,20 @@ fun CalibrationScreen(onExit: () -> Unit) {
         TutorialOverlay(
             currentStep = dragTutorialStep,
             totalSteps = 7,
-            targetBounds = if (dragTutorialStep == 5) calculateDragDemoFrameBounds() else tutorialTargets[dragTargetIndex],
+            targetBounds = when {
+                dragTutorialStep == 5 -> calculateDragDemoFrameBounds()
+                dragTargetIndex == 1 -> g2TutorialBounds
+                else -> tutorialTargets[dragTargetIndex]
+            },
             title = dragSteps[dragTutorialStep].first,
             description = dragSteps[dragTutorialStep].second,
             dragDemoAnchor = tutorialTargets[7],
-            onPrevious = if (dragTutorialStep > 0) ({ dragTutorialStep-- }) else null,
+            onPrevious = if (dragTutorialStep > 0) ({
+                if (dragTutorialStep == 2) closeG2MenuForTutorial()
+                dragTutorialStep--
+            }) else null,
             onNext = {
+                if (dragTutorialStep == 2) closeG2MenuForTutorial()
                 if (dragTutorialStep < 6) {
                     dragTutorialStep++
                 } else {
@@ -1377,6 +1462,7 @@ fun CalibrationScreen(onExit: () -> Unit) {
                 }
             },
             onSkip = {
+                if (dragTutorialStep == 2) closeG2MenuForTutorial()
                 dragTutorialActive = false
                 markDragTutorialShown(context)
             },
@@ -1388,17 +1474,249 @@ fun CalibrationScreen(onExit: () -> Unit) {
 
 }
 
+internal enum class G2CurvePreset(val label: String, val factor: Float?, val kind: String) {
+    // 顺序即菜单顺序：默认项放最上面；行号 1..3 按 entries 顺序对应
+    SOFT("柔弧", null, ThemeSettings.G2_CURVE_SOFT),
+    STANDARD("标准", 0.45f, ThemeSettings.G2_CURVE_G2),
+    FULL("贴角", 0.30f, ThemeSettings.G2_CURVE_G2);
+
+    val menuLabel: String get() = if (this == SOFT) "柔弧（默认）" else label
+}
+
+// 取 G2 曲线族里最接近当前曲率点的预设
+internal fun nearestG2Preset(g2Curvature: Float): G2CurvePreset =
+    G2CurvePreset.entries
+        .filter { it.kind == ThemeSettings.G2_CURVE_G2 }
+        .minByOrNull { kotlin.math.abs((it.factor ?: 0f) - g2Curvature) }
+        ?: G2CurvePreset.STANDARD
+
+@Composable
+internal fun G2CurveMenuPanel(
+    isG2Enabled: Boolean,
+    g2Curvature: Float,
+    g2CurveKind: String,
+    hoveredIndex: Int?,
+    onHover: (Int?) -> Unit,
+    onDragY: (Float) -> Unit,
+    onSelect: (Boolean, String, Float) -> Unit
+) {
+    val currentPreset = nearestG2Preset(g2Curvature)
+    val view = LocalView.current
+    var pressIndex by remember { mutableStateOf<Int?>(null) }
+
+    fun selectRow(index: Int) {
+        onHover(null)
+        if (index == 0) {
+            onSelect(false, g2CurveKind, g2Curvature)
+        } else {
+            val preset = G2CurvePreset.entries[index - 1]
+            onSelect(true, preset.kind, preset.factor ?: g2Curvature)
+        }
+    }
+
+    // 高亮框只在按住滑动时显示，像竖向选择器一样在行间滑动；清空时留在原位淡出
+    var lastFrameIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(hoveredIndex) {
+        if (hoveredIndex != null) lastFrameIndex = hoveredIndex
+    }
+    val frameIndex = hoveredIndex ?: lastFrameIndex
+    val frameAlpha by animateFloatAsState(
+        targetValue = if (hoveredIndex != null) 1f else 0f,
+        animationSpec = tween(180),
+        label = "g2MenuFrameAlpha"
+    )
+    val rowHeight = 48.dp
+    val dividerHeight = 1.dp
+    val frameInset = 2.dp
+    val frameY by animateDpAsState(
+        targetValue = if (frameIndex == 0) {
+            frameInset
+        } else {
+            rowHeight + dividerHeight + rowHeight * (frameIndex - 1) + frameInset
+        },
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+        label = "g2MenuFrameY"
+    )
+    Column(
+        modifier = Modifier
+            .width(196.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, G2Shapes.gridCard)
+            .clip(G2Shapes.gridCard)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downRow = g2MenuRowIndexAtLocal(down.position.y, density)
+                    var dragging = false
+                    var currentRow: Int? = null
+                    var shownRow: Int? = null
+                    var change: PointerInputChange? = down
+                    pressIndex = downRow
+                    while (change != null) {
+                        if (!change.pressed) {
+                            pressIndex = null
+                            onDragY(0f)
+                            if (dragging) {
+                                val row = currentRow
+                                if (row != null) selectRow(row) else onHover(null)
+                            } else {
+                                downRow?.let { selectRow(it) }
+                            }
+                            change.consume()
+                            break
+                        }
+                        if (!dragging && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                            dragging = true
+                            pressIndex = null
+                        }
+                        if (dragging) {
+                            onDragY(change.position.y - down.position.y)
+                            val row = g2MenuRowIndexAtLocal(change.position.y, density)
+                            currentRow = row
+                            if (row != null && row != shownRow) {
+                                shownRow = row
+                                onHover(row)
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        } else {
+                            pressIndex = g2MenuRowIndexAtLocal(change.position.y, density)
+                        }
+                        change.consume()
+                        change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                        if (change == null) {
+                            pressIndex = null
+                            onDragY(0f)
+                        }
+                    }
+                }
+            }
+            .padding(vertical = 6.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // 分隔线先画在最底层，避免滑动框经过时被它盖出一条切缝
+            Box(
+                modifier = Modifier
+                    .offset(y = rowHeight)
+                    .padding(horizontal = 16.dp)
+                    .fillMaxWidth()
+                    .height(dividerHeight)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+            )
+            Box(
+                modifier = Modifier
+                    .graphicsLayer { alpha = frameAlpha }
+                    .offset(y = frameY)
+                    .padding(horizontal = 8.dp)
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        G2Shapes.gridCard
+                    )
+            )
+            Column {
+                G2MenuRow(
+                    label = "关闭 G2 平滑",
+                    selected = !isG2Enabled,
+                    highlighted = hoveredIndex == 0,
+                    pressed = pressIndex == 0
+                )
+                G2CurvePreset.entries.forEachIndexed { index, preset ->
+                    val rowIndex = 1 + index
+                    val selected = isG2Enabled && if (preset.kind == ThemeSettings.G2_CURVE_SOFT) {
+                        g2CurveKind == ThemeSettings.G2_CURVE_SOFT
+                    } else {
+                        g2CurveKind == ThemeSettings.G2_CURVE_G2 && currentPreset == preset
+                    }
+                    G2MenuRow(
+                        label = preset.menuLabel,
+                        selected = selected,
+                        highlighted = hoveredIndex == rowIndex,
+                        pressed = pressIndex == rowIndex
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun G2MenuRow(label: String, selected: Boolean, highlighted: Boolean, pressed: Boolean) {
+    // 按压态用和滑动高亮框同款的圆角胶囊
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = tween(150),
+        label = "g2MenuRowPressAlpha"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(G2Shapes.gridCard)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f * pressAlpha), G2Shapes.gridCard)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                modifier = Modifier.weight(1f),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+// 手指 root Y 换算成菜单行号：0=关闭，1..3=三档预设；落在空隙/面板外为 null
+internal fun g2MenuRowIndexAt(pointerRootY: Float, panelTopRootY: Float?, density: Float): Int? {
+    if (panelTopRootY == null) return null
+    return g2MenuRowIndexAtLocal(pointerRootY - panelTopRootY, density)
+}
+
+// 面板内 local Y 换算行号（含顶部 6dp 内边距）
+private fun g2MenuRowIndexAtLocal(localY: Float, density: Float): Int? {
+    val pad = 6f * density
+    val rowH = 48f * density
+    val divider = 1f * density
+    if (localY < pad) return null
+    val afterFirst = localY - pad
+    if (afterFirst <= rowH) return 0
+    val afterDivider = afterFirst - rowH - divider
+    if (afterDivider < 0f) return null
+    val presetIndex = (afterDivider / rowH).toInt()
+    return if (presetIndex in 0..2) 1 + presetIndex else null
+}
+
 @Composable
 private fun CalibrationControlRow(
     modifier: Modifier = Modifier,
     isLinked: Boolean,
     isG2Enabled: Boolean,
+    g2Curvature: Float,
+    g2CurveKind: String,
+    g2MenuState: G2CurveMenuState,
     dragAdjustMode: Boolean,
     onToggleLinked: () -> Unit,
-    onToggleG2: () -> Unit,
+    onOpenG2Menu: () -> Unit,
+    onHoverG2Menu: (Int?) -> Unit,
+    onReleaseG2Menu: (Int?) -> Unit,
     onToggleDirect: () -> Unit,
     tutorialTargets: MutableMap<Int, Rect>
 ) {
+    val view = LocalView.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1442,35 +1760,24 @@ private fun CalibrationControlRow(
             label = "g2ButtonContentColor"
         )
 
-        Button(
+        G2CurveButton(
             modifier = Modifier
-                .onGloballyPositioned { coords ->
-                    val pos = coords.positionInWindow()
-                    tutorialTargets[1] = Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
-                }
                 .weight(0.8f)
                 .height(44.dp),
-            onClick = onToggleG2,
-            shape = G2Shapes.gridCard,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = g2ButtonContainerColor,
-                contentColor = g2ButtonContentColor
-            ),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
-        ) {
-            // 字号过大时按比例缩小，保证单行
-            var g2TextSize by remember { mutableStateOf(13f) }
-            Text(
-                text = if (isG2Enabled) "G2平滑:开" else "G2平滑:关",
-                fontWeight = FontWeight.Bold,
-                fontSize = g2TextSize.sp,
-                maxLines = 1,
-                softWrap = false,
-                onTextLayout = { result ->
-                    if (result.hasVisualOverflow && g2TextSize > 8f) g2TextSize *= 0.9f
-                }
-            )
-        }
+            isG2Enabled = isG2Enabled,
+            g2CurveKind = g2CurveKind,
+            g2Curvature = g2Curvature,
+            containerColor = g2ButtonContainerColor,
+            contentColor = g2ButtonContentColor,
+            menuState = g2MenuState,
+            onOpenMenu = onOpenG2Menu,
+            onHoverMenu = onHoverG2Menu,
+            onReleaseMenu = onReleaseG2Menu,
+            onPositioned = { coords ->
+                val pos = coords.positionInWindow()
+                tutorialTargets[1] = Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+            }
+        )
 
         val dragAdjustButtonContainerColor by animateColorAsState(
             targetValue = if (dragAdjustMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -1681,6 +1988,7 @@ fun CalibrationSliderGroup(
 }
 
 @Composable
+@Suppress("DEPRECATION")
 fun CalibrationItem(
     label: String,
     animatable: Animatable<Float, *>,
@@ -1692,6 +2000,10 @@ fun CalibrationItem(
     val focusManager = LocalFocusManager.current
     var isFocused by remember { mutableStateOf(false) }
     var typedText by remember { mutableStateOf("") }
+    val sliderState = remember(valueRange) { SliderState(value = animatable.value, trackRange = valueRange) }
+    LaunchedEffect(animatable.value) {
+        if (sliderState.value != animatable.value) sliderState.value = animatable.value
+    }
 
     val displayValue = if (isFocused) typedText else String.format(java.util.Locale.US, "%.1f", animatable.value)
 
@@ -1822,8 +2134,7 @@ fun CalibrationItem(
         }
 
         Slider(
-            value = animatable.value,
-            valueRange = valueRange,
+            state = sliderState,
             onValueChange = { newValue ->
                 focusManager.clearFocus()
                 onAnimate(newValue, true)

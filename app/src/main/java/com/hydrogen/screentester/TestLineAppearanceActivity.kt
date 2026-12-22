@@ -386,7 +386,10 @@ private fun DevicePreview(
         ThemeSettings.testLineColor,
         ThemeSettings.isMultiColorMode,
         ThemeSettings.multiColorSegmentLength,
+        ThemeSettings.useG1CurveEnabled,
         ThemeSettings.isLegacyCurveEnabled,
+        ThemeSettings.isCenterDataAvailable,
+        ThemeSettings.g2CurveKind,
         ThemeSettings.testLineBgColor,
         ThemeSettings.testLineTextColor,
         ThemeSettings.textFollowsLine,
@@ -730,6 +733,7 @@ private fun BackgroundColorPanel() {
  * 与背景色相同时自动换一个对比色（否则文字看不清）。
  */
 @Composable
+@Suppress("DEPRECATION")
 private fun TextColorPanel() {
     val context = LocalContext.current
     val view = LocalView.current

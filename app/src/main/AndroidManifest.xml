@@ -43,6 +43,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".RulerTestActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ColorTestActivity"
             android:exported="false" />
 

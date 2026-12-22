@@ -322,13 +322,16 @@ class TestFrameView @JvmOverloads constructor(
         if (ThemeSettings.isCompactModeEnabled) return emptyList()
         if (ThemeSettings.useCustomRadius) {
             val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-            val isG2Enabled = prefs.getBoolean("is_g2_enabled", false)
+            val isG2Enabled = ThemeSettings.isG2Enabled(prefs)
+            val g2CurveKind = ThemeSettings.loadG2CurveKind(prefs)
+            val g2Curvature = ThemeSettings.normalizeG2Curvature(prefs.getFloat("g2_curvature", 0.45f))
+            val curveLabel = g2CurveDisplayLabel(isG2Enabled, g2CurveKind, g2Curvature)
             val tl = ThemeSettings.radiusTL.coerceAtLeast(0f)
             val tr = ThemeSettings.radiusTR.coerceAtLeast(0f)
             val bl = ThemeSettings.radiusBL.coerceAtLeast(0f)
             val br = ThemeSettings.radiusBR.coerceAtLeast(0f)
             return if (tl == tr && tr == bl && bl == br) {
-                val g2Prefix = if (isG2Enabled) "G2平滑 | " else ""
+                val g2Prefix = if (isG2Enabled) "$curveLabel | " else ""
                 listOf(
                     ParamLine(
                         "圆角半径(手动校准): $g2Prefix${tl.toInt()} px | 线条粗细: ${String.format("%.1f", thickness)} px",
@@ -338,7 +341,7 @@ class TestFrameView @JvmOverloads constructor(
             } else {
                 val startY = h - 170f
                 listOf(
-                    ParamLine("圆角半径(手动校准): ${if (isG2Enabled) "G2平滑" else "普通圆角"}", startY, 130),
+                    ParamLine("圆角半径(手动校准): $curveLabel", startY, 130),
                     ParamLine("左上:${tl.toInt()} 右上:${tr.toInt()} 左下:${bl.toInt()} 右下:${br.toInt()} px", startY + 42f, 100),
                     ParamLine("线条粗细: ${String.format("%.1f", thickness)} px", startY + 84f, 75)
                 )

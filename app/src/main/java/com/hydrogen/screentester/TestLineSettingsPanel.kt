@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 
 // 线条设置面板：粗细 + 渐变色条开关 + 单色/渐变调色盘（自带状态，写入 ThemeSettings）
 @Composable
+@Suppress("DEPRECATION")
 internal fun TestLineSettingsPanel(
     showTopDivider: Boolean = true,
     onThicknessChange: ((Float) -> Unit)? = null,

@@ -5,6 +5,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.view.RoundedCorner
 import android.view.WindowInsets
+import androidx.compose.ui.graphics.asAndroidPath
 
 /**
  * 屏幕边框路径的统一构建：测试页真实渲染与预览裁切共用。
@@ -31,7 +32,9 @@ internal fun buildScreenBorderPath(
 
     if (ThemeSettings.useCustomRadius) {
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val isG2Enabled = prefs.getBoolean("is_g2_enabled", false)
+        val isG2Enabled = ThemeSettings.isG2Enabled(prefs)
+        val g2Curvature = ThemeSettings.normalizeG2Curvature(prefs.getFloat("g2_curvature", 0.45f))
+        val g2CurveKind = ThemeSettings.loadG2CurveKind(prefs)
 
         fun r(base: Float, fix: Float) =
             ((base + fix).coerceAtLeast(0f)) * scale + (if (forClip) adj else 0f)
@@ -46,9 +49,16 @@ internal fun buildScreenBorderPath(
         val blY = r(ThemeSettings.radiusBL, ThemeSettings.radiusBLY)
 
         if (isG2Enabled) {
+            if (g2CurveKind == ThemeSettings.G2_CURVE_SOFT) {
+                return buildSoftBorderPath(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    floatArrayOf(tlX, trX, brX, blX),
+                    floatArrayOf(tlY, trY, brY, blY)
+                ).asAndroidPath()
+            }
             // G2 平滑：三次贝塞尔
             val p = 1.4f
-            val c = 0.45f
+            val c = g2Curvature
             path.moveTo(rect.left + p * tlX, rect.top)
             path.lineTo(rect.right - p * trX, rect.top)
             path.cubicTo(rect.right - c * trX, rect.top, rect.right, rect.top + c * trY, rect.right, rect.top + p * trY)
@@ -67,44 +77,80 @@ internal fun buildScreenBorderPath(
                 Path.Direction.CW
             )
         }
-    } else if (!ThemeSettings.isLegacyCurveEnabled && insets != null) {
-        // 新版曲线：按系统各角圆心 + 半径画弧
-        val tl = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
-        val tr = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)
-        val br = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)
-        val bl = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)
-
-        val L = rect.left
-        val T = rect.top
-        val R = rect.right
-        val B = rect.bottom
-        val adj = rect.left   // = thickness / 2f
-
-        fun cx(rc: RoundedCorner?, fallback: Float) = (rc?.center?.x?.toFloat() ?: fallback) * scale
-        fun cy(rc: RoundedCorner?, fallback: Float) = (rc?.center?.y?.toFloat() ?: fallback) * scale
-        fun rx(rc: RoundedCorner?) =
-            (((rc?.radius?.toFloat() ?: 100f) * scale) - (if (forClip) 0f else adj)).coerceAtLeast(0f)
-
-        val tlCX = cx(tl, L + 100f); val tlCY = cy(tl, T + 100f); val tlR = rx(tl)
-        val trCX = cx(tr, R - 100f); val trCY = cy(tr, T + 100f); val trR = rx(tr)
-        val brCX = cx(br, R - 100f); val brCY = cy(br, B - 100f); val brR = rx(br)
-        val blCX = cx(bl, L + 100f); val blCY = cy(bl, B - 100f); val blR = rx(bl)
-
-        path.moveTo(tlCX, T)
-        path.lineTo(trCX, T)
-        path.arcTo(trCX - trR, trCY - trR, trCX + trR, trCY + trR, 270f, 90f, false)
-        path.lineTo(R, brCY)
-        path.arcTo(brCX - brR, brCY - brR, brCX + brR, brCY + brR, 0f, 90f, false)
-        path.lineTo(blCX, B)
-        path.arcTo(blCX - blR, blCY - blR, blCX + blR, blCY + blR, 90f, 90f, false)
-        path.lineTo(L, tlCY)
-        path.arcTo(tlCX - tlR, tlCY - tlR, tlCX + tlR, tlCY + tlR, 180f, 90f, false)
-        path.close()
     } else {
-        // 旧版曲线，或拿不到 insets：普通圆角矩形
-        var systemR = (insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 100f) * scale
-        if (forClip) systemR += adj
-        path.addRoundRect(rect, systemR, systemR, Path.Direction.CW)
+        when (ThemeSettings.autoBorderCurve) {
+            AutoBorderCurve.SOFT -> {
+                if (insets != null) {
+                    val corners = intArrayOf(
+                        RoundedCorner.POSITION_TOP_LEFT,
+                        RoundedCorner.POSITION_TOP_RIGHT,
+                        RoundedCorner.POSITION_BOTTOM_RIGHT,
+                        RoundedCorner.POSITION_BOTTOM_LEFT
+                    )
+                    val radii = FloatArray(4) { i ->
+                        val rc = insets.getRoundedCorner(corners[i])
+                        (((rc?.radius?.toFloat() ?: 0f) * scale) - (if (forClip) 0f else adj)).coerceAtLeast(0f)
+                    }
+                    if (radii.any { it > 0f }) {
+                        return buildSoftBorderPath(
+                            rect.left, rect.top, rect.right, rect.bottom,
+                            floatArrayOf(radii[0], radii[1], radii[2], radii[3]),
+                            floatArrayOf(radii[0], radii[1], radii[2], radii[3])
+                        ).asAndroidPath()
+                    }
+                }
+                // 拿不到圆角半径时按旧版普通圆角兜底
+                var systemR = (insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 100f) * scale
+                if (forClip) systemR += adj
+                path.addRoundRect(rect, systemR, systemR, Path.Direction.CW)
+            }
+            AutoBorderCurve.G1 -> {
+                if (insets != null) {
+                    // G1：按系统各角圆心 + 半径画弧
+                    val tl = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
+                    val tr = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)
+                    val br = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)
+                    val bl = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)
+
+                    val L = rect.left
+                    val T = rect.top
+                    val R = rect.right
+                    val B = rect.bottom
+                    val edgeAdj = rect.left // = thickness / 2f
+
+                    fun cx(rc: RoundedCorner?, fallback: Float) = (rc?.center?.x?.toFloat() ?: fallback) * scale
+                    fun cy(rc: RoundedCorner?, fallback: Float) = (rc?.center?.y?.toFloat() ?: fallback) * scale
+                    fun rx(rc: RoundedCorner?) =
+                        (((rc?.radius?.toFloat() ?: 100f) * scale) - (if (forClip) 0f else edgeAdj)).coerceAtLeast(0f)
+
+                    val tlCX = cx(tl, L + 100f); val tlCY = cy(tl, T + 100f); val tlR = rx(tl)
+                    val trCX = cx(tr, R - 100f); val trCY = cy(tr, T + 100f); val trR = rx(tr)
+                    val brCX = cx(br, R - 100f); val brCY = cy(br, B - 100f); val brR = rx(br)
+                    val blCX = cx(bl, L + 100f); val blCY = cy(bl, B - 100f); val blR = rx(bl)
+
+                    path.moveTo(tlCX, T)
+                    path.lineTo(trCX, T)
+                    path.arcTo(trCX - trR, trCY - trR, trCX + trR, trCY + trR, 270f, 90f, false)
+                    path.lineTo(R, brCY)
+                    path.arcTo(brCX - brR, brCY - brR, brCX + brR, brCY + brR, 0f, 90f, false)
+                    path.lineTo(blCX, B)
+                    path.arcTo(blCX - blR, blCY - blR, blCX + blR, blCY + blR, 90f, 90f, false)
+                    path.lineTo(L, tlCY)
+                    path.arcTo(tlCX - tlR, tlCY - tlR, tlCX + tlR, tlCY + tlR, 180f, 90f, false)
+                    path.close()
+                } else {
+                    var systemR = (insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 100f) * scale
+                    if (forClip) systemR += adj
+                    path.addRoundRect(rect, systemR, systemR, Path.Direction.CW)
+                }
+            }
+            AutoBorderCurve.LEGACY -> {
+                // 旧版曲线，或拿不到 insets：普通圆角矩形
+                var systemR = (insets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 100f) * scale
+                if (forClip) systemR += adj
+                path.addRoundRect(rect, systemR, systemR, Path.Direction.CW)
+            }
+        }
     }
 
     return path

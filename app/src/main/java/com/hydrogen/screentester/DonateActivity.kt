@@ -138,9 +138,9 @@ fun DonateScreen(isDark: Boolean, onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                // 关模糊 + 开混色时顶栏完全透明，用内容渐隐代替铺色
+                // 关模糊时顶栏完全透明，用内容渐隐代替铺色
                 .then(
-                    if (!ThemeSettings.topBarGradientBlur && ThemeSettings.aboutDynamicMixEnabled) {
+                    if (!ThemeSettings.topBarGradientBlur) {
                         Modifier.fadeOutAtTop(
                             WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 96.dp
                         )
@@ -294,10 +294,8 @@ fun DonateScreen(isDark: Boolean, onBack: () -> Unit) {
         }
         }
 
-        // 顶栏 overlay：三种形态——
-        // 渐变模糊开：纯模糊无染色层，与历史更新日志页一致；
-        // 渐变模糊关 + 动态混色开：完全透明，不压混色背景；
-        // 其余：原同色渐变
+        // 顶栏 overlay：渐变模糊开：纯模糊无染色层，与历史更新日志页一致；
+        // 关闭：由滚动内容自身在顶部渐隐，不铺色带
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -309,21 +307,7 @@ fun DonateScreen(isDark: Boolean, onBack: () -> Unit) {
                             style = HazeStyle(tints = emptyList(), noiseFactor = 0f)
                             progressive = HazeProgressive.verticalGradient(startIntensity = 1f, endIntensity = 0f)
                         }
-                        ThemeSettings.aboutDynamicMixEnabled -> Modifier.padding(bottom = 28.dp)
-                        else -> {
-                            val startColor = DeviceUtils.backgroundBaseColor(isDark)
-                            Modifier.background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        startColor,
-                                        startColor.copy(alpha = 0.95f),
-                                        startColor.copy(alpha = 0.60f),
-                                        startColor.copy(alpha = 0.20f),
-                                        startColor.copy(alpha = 0f)
-                                    )
-                                )
-                            ).padding(bottom = 28.dp)
-                        }
+                        else -> Modifier.padding(bottom = 28.dp)
                     }
                 )
         ) {

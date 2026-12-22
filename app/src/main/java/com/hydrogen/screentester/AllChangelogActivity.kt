@@ -88,13 +88,14 @@ class AllChangelogActivity : ComponentActivity() {
 data class LogLineItem(val tag: String?, val mainText: String, val subText: String?)
 
 // 顶部内容渐隐：不着色，只把内容按竖向遮罩淡出
-internal fun Modifier.fadeOutAtTop(fadeEnd: Dp): Modifier = this
+internal fun Modifier.fadeOutAtTop(fadeEnd: Dp, strength: () -> Float = { 1f }): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
+        val s = strength().coerceIn(0f, 1f)
         drawRect(
             brush = Brush.verticalGradient(
-                0f to Color.Transparent,
+                0f to Color.Black.copy(alpha = 1f - s),
                 (fadeEnd.toPx() / size.height).coerceIn(0.01f, 1f) to Color.Black
             ),
             blendMode = BlendMode.DstIn
@@ -103,6 +104,7 @@ internal fun Modifier.fadeOutAtTop(fadeEnd: Dp): Modifier = this
 
 @OptIn(ExperimentalLayoutApi::class)
 internal val changelogEntries = listOf(
+            "3.2" to "新增 屏幕直尺\n新增 「系统默认柔弧曲线」\n新增 OOBE / 校准车间 G2曲线菜单\n新增 OOBE / 校准车间 柔弧 / 贴角 曲线\n新增 主页 / 设置页 / 关于页切换时的甩尾动效\n新增 设置页 自定义黑边遮挡测试 使用G1曲线 开关\n新增 关于页 致谢卡片加入 Shapes / Cirro\n优化 底栏 圆角\n优化 主页 搜索框 圆角\n优化 主页 / 设置页 / 关于页 切换动效\n优化 主页 / 设置页 大标题与顶栏文本之间的切换动画\n优化 关于页 致谢卡片排版\n修改 OOBE / 校准车间 教程平滑圆角说明文案\n修复 了一些已知问题",
             "3.1" to "重构 底部弹窗（改为自绘实现，发现新版本 / 跳转链接 / 加入QQ群 等弹窗共用）\n新增 线条与配色页 线条 / 背景 色彩预设扩充至 12 色\n新增 线条与配色页 背景色彩预设支持长按删除\n优化 线条与配色页 色彩预设折叠阈值（4 行起折叠）\n修复 主页 网格视图 部分机型只显示一列的问题\n修复 了一些已知问题",
             "3.0" to "#归类\n新增 OOBE 悬浮底栏\n新增 OOBE 底栏按钮 及 进度指示器 支持模糊效果\n新增 OOBE 圆角校准步骤 使用旧版曲线 开关\n新增 OOBE 圆角校准步骤 拖拽调整模式\n新增 OOBE 测试线条步骤 底部「更多设置」入口\n新增 OOBE 界面高级动效步骤 背景动态混色 开关\n新增 OOBE 动态混色背景\n新增 校准车间页 拖拽调整模式\n新增 黑边遮挡测试 支持自定义背景颜色\n新增 黑边遮挡测试 支持自定义文字颜色\n新增 主页 全新渐变顶栏\n新增 主页 顶栏渐变模糊\n新增 设置页 全新渐变顶栏\n新增 设置页 顶栏渐变模糊\n新增 设置页 外观设置 顶栏渐变模糊 开关\n新增 设置页 外观设置 底栏模糊 开关\n新增 设置页 外观设置 关于页卡片模糊 开关\n新增 设置页 外观设置 模糊强度滑块（可调整模糊强度）\n新增 设置页 界面高级动效 背景动态混色 开关\n新增 设置页 自定义测试线条粗细和颜色 底部「更多设置」入口（点击后进入线条与配色页）\n新增 线条与配色页（可调整黑边遮挡测试的线条 / 背景 / 文字并实时预览调整效果）\n新增 关于页 顶栏渐变模糊\n新增 关于页 卡片模糊\n新增 关于页 动态混色背景\n新增 关于页 更新日志板块 支持更新日志按模块自动归类\n新增 关于页 致谢卡片加入Haze\n新增 历史更新日志页 顶栏渐变模糊\n新增 历史更新日志页 卡片模糊\n新增 历史更新日志页 动态混色背景\n新增 历史更新日志页 支持更新日志按模块自动归类（点分类只看该模块 / 长按可叠加多个 / 点击全部显示完整更新日志）\n新增 赞赏页 动态混色背景\n优化 平板部分页面显示布局\n优化 黑边遮挡测试 圆角/精度模式切换动画\n优化 设置页 下载与更新 更新下载源选择UI\n优化 关于页 设备信息卡片排版\n优化 关于页 部分设备布局显示问题\n修改 黑边遮挡测试 精度模式下 居中文本（带黑边膜挡屏测试 → 黑边遮挡测试）\n修改 黑边遮挡测试 精度模式下 长按退出提示文本（退出倒计时：x 秒 → 请继续按住 x 秒...）\n修复 黑边遮挡测试 精度模式下 部分设备居中文本超出分区下沿的问题\n修复 关于页 未滚动到的卡片仍可点击的问题\n修复 部分设备机型 OS 版本读取异常的问题\n修复 OOBE 自定义圆角半径引导 高亮卡片被遮挡时未自动抬高的问题\n修复 了一些已知问题",
             "2.9.6" to "重构 主页 网格 / 列表\n新增 主页 全新 卡片视图切换动画\n优化 主页 搜索测试项结果卡片动画\n修复 主页 网格视图下搜索时卡片未重排的问题\n修复 Android 15 以下 Android 版本 主界面 导航条有半透明遮罩的问题\n修复 Android 15 以下 Android 版本 历史更新日志页 导航条有半透明遮罩的问题\n修复 Android 15 以下 Android 版本 赞赏页 导航条有半透明遮罩的问题\n修复 部分 Android 版本下 HDR检测界面 状态栏 / 导航条不沉浸的问题\n修复 部分 Android 设备 测试页始终显示刘海的问题（渲染进摄像头挖孔区域，避免全屏时挖孔处出现黑条）\n修复 了一些已知问题",
@@ -257,9 +259,9 @@ fun AllChangelogScreen(isDark: Boolean, onBack: () -> Unit) {
                 .widthIn(max = DeviceUtils.NavBarMaxWidth)
                 .fillMaxSize()
                 .then(if (ThemeSettings.topBarGradientBlur) Modifier.hazeSource(changelogHazeState) else Modifier)
-                // 不开模糊但开了动态混色时，用内容渐隐代替顶栏铺色
+                // 不开模糊时用内容渐隐代替顶栏铺色
                 .then(
-                    if (!ThemeSettings.topBarGradientBlur && ThemeSettings.aboutDynamicMixEnabled) {
+                    if (!ThemeSettings.topBarGradientBlur) {
                         Modifier.fadeOutAtTop(statusBarTop + 96.dp)
                     } else Modifier
                 ),
@@ -347,15 +349,7 @@ fun AllChangelogScreen(isDark: Boolean, onBack: () -> Unit) {
         }
 
         // 顶栏 overlay：叠在列表上方，滚动内容从其下方经过，渐变模糊才有内容可采。
-        // 渐变模糊开启：纯模糊无染色层；
-        // 关闭：同色渐变——底色跟随实际背景来源（动态混色开启时用混色底色+半透明档位，
-        // 否则用静态色板底色+原档位），避免渐变带和背景颜色不符
-        val topBarBase = if (ThemeSettings.aboutDynamicMixEnabled) DeviceUtils.dynamicMixColors(isDark).first()
-        else DeviceUtils.backgroundBaseColor(isDark)
-        // 混色开启时流动光斑在渐变带后面漂移，扁平色带会切出明显边界；
-        // 用更速明的半透明"洗层"档位弱化边界，静态背景时保持原不透明档位
-        val topBarAlphas = if (ThemeSettings.aboutDynamicMixEnabled) listOf(0.78f, 0.60f, 0.35f, 0.12f, 0f)
-        else listOf(1f, 0.95f, 0.60f, 0.20f, 0f)
+        // 渐变模糊开启：纯模糊无染色层；关闭：由列表自身在顶部渐隐（fadeOutAtTop），不铺色带
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -367,14 +361,7 @@ fun AllChangelogScreen(isDark: Boolean, onBack: () -> Unit) {
                             style = HazeStyle(tints = emptyList(), noiseFactor = 0f)
                             progressive = HazeProgressive.verticalGradient(startIntensity = 1f, endIntensity = 0f)
                         }
-                        // 混色开启时不铺同色渐变（和流动的混色背景对不上，会切出边界）——
-                        // 改由列表自身在顶部渐隐，见 fadeOutAtTop
-                        ThemeSettings.aboutDynamicMixEnabled -> Modifier.padding(bottom = 28.dp)
-                        else -> Modifier.background(
-                            Brush.verticalGradient(
-                                colors = topBarAlphas.map { topBarBase.copy(alpha = it) }
-                            )
-                        ).padding(bottom = 28.dp)
+                        else -> Modifier.padding(bottom = 28.dp)
                     }
                 )
         ) {

@@ -48,7 +48,12 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AboutPage(pageVisible: Boolean) {
+fun AboutPage(
+    pageVisible: Boolean,
+    whipState: WhipTailState? = null,
+    hazeState: HazeState = remember { HazeState() },
+    contentHazeState: HazeState = remember { HazeState() }
+) {
     val isDark = when (ThemeSettings.darkModeState) {
         DarkModeConfig.FOLLOW_SYSTEM -> isSystemInDarkTheme()
         DarkModeConfig.LIGHT -> false
@@ -58,9 +63,6 @@ fun AboutPage(pageVisible: Boolean) {
     val marketName = remember { DeviceUtils.getMarketName() }
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-
-    // 根据系统莫奈取色的色相，自动切换背景混色方案
-    val backgroundBrush = DeviceUtils.backgroundBrush(isDark)
 
     val cardG2Shape = G2Shapes.aboutCard
 
@@ -78,35 +80,7 @@ fun AboutPage(pageVisible: Boolean) {
     var checkButtonText by remember { mutableStateOf("检测更新") }
     var showLinkDialog by remember { mutableStateOf<String?>(null) }
 
-    val hazeState = remember { HazeState() }
-    // 顶栏模糊用的第二个源：卡片毛玻璃采样背景(hazeState)，顶栏采样滚动内容(contentHazeState)
-    val contentHazeState = remember { HazeState() }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // 顶栏模糊源挂外层、卡片模糊源挂内层：两个源不在同一条修饰符链上，
-        // 切换任一开关都不会移动另一源节点的链位（链位移动会导致源节点重挂、
-        // 顶栏效果节点与源断链，模糊带被截断，需重开开关才能恢复）。
-        // 背景同时是两个源的采样内容；hazeSource 需在 background 之前才能把背景录进源里
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (ThemeSettings.topBarGradientBlur) Modifier.hazeSource(contentHazeState) else Modifier)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    // clipToBounds：混色光斑的绘制半径大于页面本身，必须裁剪在关于页范围内，
-                    // 否则溢出部分会盖到 Pager 里常驻组合的主页/设置页
-                    .clipToBounds()
-                    .then(if (ThemeSettings.aboutCardBlurEnabled) Modifier.hazeSource(hazeState) else Modifier)
-                    .then(
-                        // 只按设置开关决定用哪种背景；pageVisible 只用于暂停/恢复动画时间累计，
-                        // 离开页面时冻结当前帧而不是切回静态渐变，回来自动续播、不会跳变
-                        if (ThemeSettings.aboutDynamicMixEnabled) Modifier.dynamicMixBackground(isDark, pageVisible)
-                        else Modifier.background(backgroundBrush)
-                    )
-            )
-        }
         val screenHeight = this.maxHeight
         val context = LocalContext.current
         val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -117,6 +91,7 @@ fun AboutPage(pageVisible: Boolean) {
         val contentWidth = minOf(maxWidth, DeviceUtils.ContentMaxWidth)
         // 横屏居中：用设备卡片"实测"高度算顶部留白（行数/字体缩放都会改高度，不能写死）
         val localDensity = androidx.compose.ui.platform.LocalDensity.current
+        val screenHeightPx = with(localDensity) { screenHeight.toPx() }.coerceAtLeast(1f)
         var deviceCardHeight by remember { mutableStateOf(0.dp) }
         val landscapeCenteringPad = ((screenHeight - deviceCardHeight) / 2).coerceAtLeast(0.dp)
 
@@ -225,6 +200,7 @@ fun AboutPage(pageVisible: Boolean) {
                 if (!isLandscape) Spacer(modifier = Modifier.weight(1f))
 
                 // 设备信息卡片
+                val deviceCardY = remember { FloatArray(1) }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -234,6 +210,10 @@ fun AboutPage(pageVisible: Boolean) {
                         // 底部留白给悬浮底栏（竖屏需要）
                         // 横屏两边都不留（末尾已有收尾留白）
                         .padding(bottom = if (isLandscape) 0.dp else 120.dp)
+                        .trackScreenYCenter(deviceCardY)
+                        .graphicsLayer {
+                            translationX = whipState?.offsetPxAtYFraction(deviceCardY[0] / screenHeightPx, this.density) ?: 0f
+                        }
                         .aboutCardBlur(hazeState),
                     shape = cardG2Shape,
                     colors = CardDefaults.cardColors(containerColor = aboutCardContainerColor(isDark)),
@@ -303,6 +283,7 @@ fun AboutPage(pageVisible: Boolean) {
             val changelogCardTransY by animateFloatAsState(targetValue = if (changelogCardVisible) 0f else 60f, animationSpec = tween(400, delayMillis = if (changelogCardVisible && isChangelogExp) 180 else 0), label = "changelogCardTransY")
             val creditsCardAlpha by animateFloatAsState(targetValue = if (creditsCardVisible) 1f else 0f, animationSpec = tween(400), label = "creditsCardAlpha")
             val creditsCardTransY by animateFloatAsState(targetValue = if (creditsCardVisible) 0f else 60f, animationSpec = tween(400), label = "creditsCardTransY")
+            val aboutCardYs = remember { List(6) { FloatArray(1) } }
 
             Column(
                 modifier = Modifier
@@ -314,7 +295,14 @@ fun AboutPage(pageVisible: Boolean) {
             ) {
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { alpha = devCardAlpha; translationY = devCardTransY.dp.toPx() }
+                        .trackScreenYCenter(aboutCardYs[0])
+                        .graphicsLayer {
+                            alpha = devCardAlpha
+                            translationY = devCardTransY.dp.toPx()
+                            translationX = if (devCardAlpha > 0f) {
+                                whipState?.offsetPxAtYFraction(aboutCardYs[0][0] / screenHeightPx, this.density) ?: 0f
+                            } else 0f
+                        }
                         // 未入场（alpha=0）时屏蔽触摸
                         .blockTapsWhileHidden(!devCardVisible)
                 ) {
@@ -323,7 +311,14 @@ fun AboutPage(pageVisible: Boolean) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { alpha = projCardAlpha; translationY = projCardTransY.dp.toPx() }
+                        .trackScreenYCenter(aboutCardYs[1])
+                        .graphicsLayer {
+                            alpha = projCardAlpha
+                            translationY = projCardTransY.dp.toPx()
+                            translationX = if (projCardAlpha > 0f) {
+                                whipState?.offsetPxAtYFraction(aboutCardYs[1][0] / screenHeightPx, this.density) ?: 0f
+                            } else 0f
+                        }
                         .blockTapsWhileHidden(!projCardVisible)
                 ) {
                     ProjectSourceCard(isDark = isDark, hazeState = hazeState)
@@ -333,131 +328,147 @@ fun AboutPage(pageVisible: Boolean) {
                 // 更新日志板块
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { alpha = changelogCardAlpha; translationY = changelogCardTransY.dp.toPx() }
+                        .trackScreenYCenter(aboutCardYs[2])
+                        .graphicsLayer {
+                            alpha = changelogCardAlpha
+                            translationY = changelogCardTransY.dp.toPx()
+                            translationX = if (changelogCardAlpha > 0f) {
+                                whipState?.offsetPxAtYFraction(aboutCardYs[2][0] / screenHeightPx, this.density) ?: 0f
+                            } else 0f
+                        }
                         .blockTapsWhileHidden(!changelogCardVisible)
                 ) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aboutCardBlur(hazeState),
-                    shape = cardG2Shape,
-                    colors = CardDefaults.cardColors(containerColor = aboutCardContainerColor(isDark)),
-                    elevation = CardDefaults.cardElevation(0.dp),
-                    border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.15f) else Color.Transparent)
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    isChangelogExp = !isChangelogExp
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aboutCardBlur(hazeState),
+                        shape = cardG2Shape,
+                        colors = CardDefaults.cardColors(containerColor = aboutCardContainerColor(isDark)),
+                        elevation = CardDefaults.cardElevation(0.dp),
+                        border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.15f) else Color.Transparent)
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        isChangelogExp = !isChangelogExp
+                                    }
+                                    .padding(20.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(imageVector = Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Text("更新日志", modifier = Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                                if (hasNewVersion && !isChangelogExp) {
+                                    Box(modifier = Modifier.size(8.dp).background(MaterialTheme.colorScheme.error, CircleShape))
+                                    Spacer(modifier = Modifier.width(12.dp))
                                 }
-                                .padding(20.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(imageVector = Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Text("更新日志", modifier = Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                            if (hasNewVersion && !isChangelogExp) {
-                                Box(modifier = Modifier.size(8.dp).background(MaterialTheme.colorScheme.error, CircleShape))
-                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .graphicsLayer { rotationZ = changelogArrowRotation },
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                )
                             }
 
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .graphicsLayer { rotationZ = changelogArrowRotation },
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            )
-                        }
+                            AnimatedVisibility(visible = isChangelogExp) {
+                                Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
+                                    HorizontalDivider(modifier = Modifier.padding(bottom = 12.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                                    val aboutButtonG2Shape = G2Shapes.aboutButton
 
-                        AnimatedVisibility(visible = isChangelogExp) {
-                            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
-                                HorizontalDivider(modifier = Modifier.padding(bottom = 12.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-                                val aboutButtonG2Shape = G2Shapes.aboutButton
+                                    // 版本更新卡片
+                                    var showUpdateSheet by remember { mutableStateOf(false) }
+                                    val newVersionCardShape = G2Shapes.newVersionCard
 
-                                // 版本更新卡片
-                                var showUpdateSheet by remember { mutableStateOf(false) }
-                                val newVersionCardShape = G2Shapes.newVersionCard
-
-                                AnimatedVisibility(visible = hasNewVersion) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 16.dp)
-                                            .clip(newVersionCardShape)
-                                            .clickable {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                showUpdateSheet = true
-                                            },
-                                        shape = newVersionCardShape,
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                    AnimatedVisibility(visible = hasNewVersion) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 16.dp)
+                                                .clip(newVersionCardShape)
+                                                .clickable {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                    showUpdateSheet = true
+                                                },
+                                            shape = newVersionCardShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                                         ) {
-                                            Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("发现新版本：$latestVersionName", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                                Text("点击查看详情", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                                            Row(
+                                                modifier = Modifier.padding(16.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("发现新版本：$latestVersionName", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                                    Text("点击查看详情", fontSize = 12.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                                                }
+                                                Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.5f))
                                             }
-                                            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.5f))
                                         }
                                     }
-                                }
 
-                                if (showUpdateSheet) {
-                                    UpdateSheetDialog(onDismiss = { showUpdateSheet = false })
-                                }
+                                    if (showUpdateSheet) {
+                                        UpdateSheetDialog(onDismiss = { showUpdateSheet = false })
+                                    }
 
-                                // 当前版本信息
-                                val appVersionName = remember {
-                                    context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
-                                }
-                                Text(
-                                    text = "版本 $appVersionName",
-                                    fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                ChangelogGroupedContent(
-                                    logText = changelogEntries.first().second,
-                                    version = changelogEntries.first().first,
-                                    isDark = isDark,
-                                    accent = MaterialTheme.colorScheme.primary,
-                                    useTagBadge = false,
-                                    plainLine = true,
-                                    compactStyle = true,
-                                    bodyFontSize = 13.sp,
-                                    bodyLineHeight = 18.sp,
-                                    bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(24.dp))
+                                    // 当前版本信息
+                                    val appVersionName = remember {
+                                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+                                    }
+                                    Text(
+                                        text = "版本 $appVersionName",
+                                        fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    ChangelogGroupedContent(
+                                        logText = changelogEntries.first().second,
+                                        version = changelogEntries.first().first,
+                                        isDark = isDark,
+                                        accent = MaterialTheme.colorScheme.primary,
+                                        useTagBadge = false,
+                                        plainLine = true,
+                                        compactStyle = true,
+                                        bodyFontSize = 13.sp,
+                                        bodyLineHeight = 18.sp,
+                                        bodyColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(24.dp))
 
-                                // 检测更新按钮
-                                Button(
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        if (!isCheckingUpdate && checkButtonText != "已是最新版本") {
-                                            isCheckingUpdate = true
-                                            checkButtonText = "正在检查..."
-                                            UpdateManager.checkUpdate(
-                                                context,
-                                                isManual = true,
-                                                onResult = { hasUpdate, version, changelog, downloadUrl ->
-                                                    isCheckingUpdate = false
-                                                    if (hasUpdate && version != null) {
-                                                        if (UpdateManager.isVersionGreater(version, versionName)) {
-                                                            hasNewVersion = true
-                                                            latestVersionName = version
-                                                            latestChangelog = changelog ?: ""
-                                                            GlobalUpdateState.latestDownloadUrl = downloadUrl
-                                                            checkButtonText = "发现新版本"
+                                    // 检测更新按钮
+                                    Button(
+                                        onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            if (!isCheckingUpdate && checkButtonText != "已是最新版本") {
+                                                isCheckingUpdate = true
+                                                checkButtonText = "正在检查..."
+                                                UpdateManager.checkUpdate(
+                                                    context,
+                                                    isManual = true,
+                                                    onResult = { hasUpdate, version, changelog, downloadUrl ->
+                                                        isCheckingUpdate = false
+                                                        if (hasUpdate && version != null) {
+                                                            if (UpdateManager.isVersionGreater(version, versionName)) {
+                                                                hasNewVersion = true
+                                                                latestVersionName = version
+                                                                latestChangelog = changelog ?: ""
+                                                                GlobalUpdateState.latestDownloadUrl = downloadUrl
+                                                                checkButtonText = "发现新版本"
+                                                            } else {
+                                                                checkButtonText = "已是最新版本"
+                                                                scope.launch {
+                                                                    delay(2000)
+                                                                    if (checkButtonText == "已是最新版本") {
+                                                                        checkButtonText = "检测更新"
+                                                                    }
+                                                                }
+                                                            }
                                                         } else {
                                                             checkButtonText = "已是最新版本"
                                                             scope.launch {
@@ -467,85 +478,76 @@ fun AboutPage(pageVisible: Boolean) {
                                                                 }
                                                             }
                                                         }
-                                                    } else {
-                                                        checkButtonText = "已是最新版本"
+                                                    },
+                                                    onError = {
+                                                        isCheckingUpdate = false
+                                                        checkButtonText = "检查失败"
                                                         scope.launch {
                                                             delay(2000)
-                                                            if (checkButtonText == "已是最新版本") {
+                                                            if (checkButtonText == "检查失败") {
                                                                 checkButtonText = "检测更新"
                                                             }
                                                         }
                                                     }
-                                                },
-                                                onError = {
-                                                    isCheckingUpdate = false
-                                                    checkButtonText = "检查失败"
-                                                    scope.launch {
-                                                        delay(2000)
-                                                        if (checkButtonText == "检查失败") {
-                                                            checkButtonText = "检测更新"
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                    shape = aboutButtonG2Shape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                ) {
-                                    AnimatedContent(
-                                        targetState = checkButtonText,
-                                        transitionSpec = {
-                                            val enter = slideInVertically(
-                                                initialOffsetY = { it },
-                                                animationSpec = tween(durationMillis = 300)
-                                            ) + fadeIn(animationSpec = tween(300))
-
-                                            val exit = slideOutVertically(
-                                                targetOffsetY = { -it },
-                                                animationSpec = tween(durationMillis = 300)
-                                            ) + fadeOut(animationSpec = tween(300))
-
-                                            enter togetherWith exit
-                                        },
-                                        label = "UpdateButtonTextAnimation"
-                                    ) { currentText ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (currentText == "正在检查...") {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    strokeWidth = 2.dp
                                                 )
-                                                Spacer(Modifier.width(8.dp))
                                             }
-                                            Text(text = currentText, fontWeight = FontWeight.Bold)
+                                        },
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                        shape = aboutButtonG2Shape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = checkButtonText,
+                                            transitionSpec = {
+                                                val enter = slideInVertically(
+                                                    initialOffsetY = { it },
+                                                    animationSpec = tween(durationMillis = 300)
+                                                ) + fadeIn(animationSpec = tween(300))
+
+                                                val exit = slideOutVertically(
+                                                    targetOffsetY = { -it },
+                                                    animationSpec = tween(durationMillis = 300)
+                                                ) + fadeOut(animationSpec = tween(300))
+
+                                                enter togetherWith exit
+                                            },
+                                            label = "UpdateButtonTextAnimation"
+                                        ) { currentText ->
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (currentText == "正在检查...") {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                    Spacer(Modifier.width(8.dp))
+                                                }
+                                                Text(text = currentText, fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
-                                }
 
-                                // 历史更新按钮
-                                Button(
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        context.startActivity(Intent(context, AllChangelogActivity::class.java))
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = aboutButtonG2Shape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary
-                                    )
-                                ) {
-                                    Text(
-                                        text = "查看历史更新日志",
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    // 历史更新按钮
+                                    Button(
+                                        onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            context.startActivity(Intent(context, AllChangelogActivity::class.java))
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = aboutButtonG2Shape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "查看历史更新日志",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
-                            }
                             }
                         }
                     }
@@ -556,112 +558,122 @@ fun AboutPage(pageVisible: Boolean) {
                 // 致谢板块
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { alpha = creditsCardAlpha; translationY = creditsCardTransY.dp.toPx() }
+                        .trackScreenYCenter(aboutCardYs[3])
+                        .graphicsLayer {
+                            alpha = creditsCardAlpha
+                            translationY = creditsCardTransY.dp.toPx()
+                            translationX = if (creditsCardAlpha > 0f) {
+                                whipState?.offsetPxAtYFraction(aboutCardYs[3][0] / screenHeightPx, this.density) ?: 0f
+                            } else 0f
+                        }
                         .blockTapsWhileHidden(!creditsCardVisible)
                 ) {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aboutCardBlur(hazeState),
-                    shape = cardG2Shape,
-                    colors = CardDefaults.cardColors(containerColor = aboutCardContainerColor(isDark)),
-                    elevation = CardDefaults.cardElevation(0.dp),
-                    border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.15f) else Color.Transparent)
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    isCreditsExp = !isCreditsExp
-                                }
-                                .padding(20.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(imageVector = Icons.Default.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                            Spacer(modifier = Modifier.width(16.dp))
-                            Text(
-                                text = "致谢",
-                                modifier = Modifier.weight(1f),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Black,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aboutCardBlur(hazeState),
+                        shape = cardG2Shape,
+                        colors = CardDefaults.cardColors(containerColor = aboutCardContainerColor(isDark)),
+                        elevation = CardDefaults.cardElevation(0.dp),
+                        border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.15f) else Color.Transparent)
+                    ) {
+                        Column {
+                            Row(
                                 modifier = Modifier
-                                    .size(24.dp)
-                                    .graphicsLayer { rotationZ = creditsArrowRotation },
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            )
-                        }
-
-                        AnimatedVisibility(visible = isCreditsExp) {
-                            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                val credits = listOf(
-                                    Triple("AndroidX Core KTX", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/core"),
-                                    Triple("AndroidX Lifecycle", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/lifecycle"),
-                                    Triple("Jetpack Compose", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/compose"),
-                                    Triple("AndroidX Activity", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/activity"),
-                                    Triple("AndroidX AppCompat", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/appcompat"),
-                                    Triple("Google Material Design", "Google", "https://github.com/material-components/material-components-android"),
-                                    Triple("AndroidX ConstraintLayout", "The Android Open Source Project", "https://github.com/androidx/constraintlayout"),
-                                    Triple("Compose Material Icons", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/compose"),
-                                    Triple("Haze", "Chris Banes", "https://github.com/chrisbanes/haze")
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        isCreditsExp = !isCreditsExp
+                                    }
+                                    .padding(20.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(imageVector = Icons.Default.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Text(
+                                    text = "致谢",
+                                    modifier = Modifier.weight(1f),
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .graphicsLayer { rotationZ = creditsArrowRotation },
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                )
+                            }
 
-                                credits.forEach { (name, author, url) ->
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(G2Shapes.gridCard),
-                                        color = Color.Transparent,
-                                        shadowElevation = 0.dp,
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                    try {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-                                                    } catch (_: Exception) {}
+                            AnimatedVisibility(visible = isCreditsExp) {
+                                Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    val credits = listOf(
+                                        Triple("AndroidX Core KTX", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/core"),
+                                        Triple("AndroidX Lifecycle", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/lifecycle"),
+                                        Triple("Jetpack Compose", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/compose"),
+                                        Triple("AndroidX Activity", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/activity"),
+                                        Triple("AndroidX AppCompat", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/appcompat"),
+                                        Triple("Google Material Design", "Google", "https://github.com/material-components/material-components-android"),
+                                        Triple("AndroidX ConstraintLayout", "The Android Open Source Project", "https://github.com/androidx/constraintlayout"),
+                                        Triple("Compose Material Icons", "The Android Open Source Project", "https://developer.android.com/jetpack/androidx/releases/compose"),
+                                        Triple("Haze", "Chris Banes", "https://github.com/chrisbanes/haze"),
+                                        Triple("Shapes", "kyant0", "https://github.com/Kyant0/Shapes"),
+                                        Triple("Cirro", "Nevodev", "https://github.com/Nevodev/Cirro")
+                                    )
+
+                                    // 项间距用 spacedBy 统一控制，避免最后一项多带底部空白
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        credits.forEach { (name, author, url) ->
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(G2Shapes.gridCard),
+                                                color = Color.Transparent,
+                                                shadowElevation = 0.dp,
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                            try {
+                                                                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                                            } catch (_: Exception) {}
+                                                        }
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = name,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        Spacer(Modifier.height(2.dp))
+                                                        Text(
+                                                            text = author,
+                                                            fontSize = 12.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                        contentDescription = "打开链接",
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                                    )
                                                 }
-                                                .padding(horizontal = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f).padding(vertical = 12.dp)) {
-                                                Text(
-                                                    text = name,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                Spacer(Modifier.height(2.dp))
-                                                Text(
-                                                    text = author,
-                                                    fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                                )
                                             }
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                                contentDescription = "打开链接",
-                                                modifier = Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                            )
                                         }
                                     }
                                 }
-
-                                Spacer(modifier = Modifier.height(4.dp))
-                            }
                             }
                         }
                     }
@@ -669,7 +681,17 @@ fun AboutPage(pageVisible: Boolean) {
 
                 // 支持开发者卡片
                 Spacer(modifier = Modifier.height(16.dp))
-                Box(modifier = Modifier.graphicsLayer { alpha = donateCardAlpha; translationY = donateCardTransY.dp.toPx() }) {
+                Box(
+                    modifier = Modifier
+                        .trackScreenYCenter(aboutCardYs[4])
+                        .graphicsLayer {
+                            alpha = donateCardAlpha
+                            translationY = donateCardTransY.dp.toPx()
+                            translationX = if (donateCardAlpha > 0f) {
+                                whipState?.offsetPxAtYFraction(aboutCardYs[4][0] / screenHeightPx, this.density) ?: 0f
+                            } else 0f
+                        }
+                ) {
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -709,7 +731,17 @@ fun AboutPage(pageVisible: Boolean) {
 
                 // 加入QQ交流群卡片
                 Spacer(modifier = Modifier.height(16.dp))
-                Box(modifier = Modifier.graphicsLayer { alpha = qqCardAlpha; translationY = qqCardTransY.dp.toPx() }) {
+                Box(
+                    modifier = Modifier
+                        .trackScreenYCenter(aboutCardYs[5])
+                        .graphicsLayer {
+                            alpha = qqCardAlpha
+                            translationY = qqCardTransY.dp.toPx()
+                            translationX = if (qqCardAlpha > 0f) {
+                                whipState?.offsetPxAtYFraction(aboutCardYs[5][0] / screenHeightPx, this.density) ?: 0f
+                            } else 0f
+                        }
+                ) {
                     var showQQDialog by remember { mutableStateOf(false) }
                     Card(
                         modifier = Modifier
@@ -950,7 +982,7 @@ fun aboutCardContainerColor(isDark: Boolean): Color {
 // 动画时间用 withFrameNanos 手动累计：running=false 时冻结当前帧，
 // 恢复时从原相位无缝续播
 @Composable
-fun Modifier.dynamicMixBackground(isDark: Boolean, running: Boolean): Modifier {
+fun Modifier.dynamicMixBackground(isDark: Boolean, running: Boolean, alpha: () -> Float = { 1f }): Modifier {
     val colors = DeviceUtils.dynamicMixColors(isDark)
 
     // 累计播放时长（ms）：只在 running 时累加，暂停即冻结
@@ -967,11 +999,12 @@ fun Modifier.dynamicMixBackground(isDark: Boolean, running: Boolean): Modifier {
     }
 
     return drawBehind {
+        val a = alpha()
         val w = size.width
         val h = size.height
 
         // 底色取第一个颜色，保证光斑间隙不露黑
-        drawRect(color = colors[0])
+        drawRect(color = colors[0], alpha = a)
 
         val tau = (2.0 * Math.PI).toFloat()
         val p1 = (animTimeMs / 11000f % 1f) * tau
@@ -993,7 +1026,8 @@ fun Modifier.dynamicMixBackground(isDark: Boolean, running: Boolean): Modifier {
                     radius = radius
                 ),
                 radius = radius,
-                center = Offset(cx, cy)
+                center = Offset(cx, cy),
+                alpha = a
             )
         }
     }

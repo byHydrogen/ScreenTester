@@ -233,6 +233,7 @@ internal fun OobeCornerDragOverlay(
     radiusSet: CornerRadiusSet,
     isLinked: Boolean,
     isG2Enabled: Boolean,
+    g2CurveKind: String = ThemeSettings.G2_CURVE_SOFT,
     systemRadius: Float,
     strokeWidth: Float,
     handleColor: Color,
@@ -295,7 +296,9 @@ internal fun OobeCornerDragOverlay(
         val top = o
         val right = width - o
         val bottom = height - o
-        val p = if (isG2Enabled) 1.4f else 1f
+        val p = if (isG2Enabled) {
+            if (g2CurveKind == ThemeSettings.G2_CURVE_SOFT) 5f / 3f else 1.4f
+        } else 1f
         val e = radiusSet.effective(corner)
         return when (corner) {
             CalibrationCorner.TOP_LEFT -> Offset(left + p * e.x, top + p * e.y)
@@ -371,10 +374,12 @@ internal fun OobeCornerDragOverlay(
                             }
                         }
                         .zIndex(1.5f)
-                        .pointerInput(visible, corner, isLinked, isG2Enabled, mode) {
+                        .pointerInput(visible, corner, isLinked, isG2Enabled, g2CurveKind, mode) {
                             var hapticDistance = 0f
                             val hapticStep = with(density) { 6.dp.toPx() }
-                            val g2Factor = if (isG2Enabled) 1.4f else 1f
+                            val g2Factor = if (isG2Enabled) {
+                                if (g2CurveKind == ThemeSettings.G2_CURVE_SOFT) 5f / 3f else 1.4f
+                            } else 1f
 
                             detectDragGestures(
                                 onDragStart = {

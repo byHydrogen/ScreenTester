@@ -130,134 +130,133 @@ fun SingleColorModePanel(
         Box(
             Modifier
                 .fillMaxWidth()
-            .height(54.dp)
-            .background(Color(redAnim.value, greenAnim.value, blueAnim.value), colorPreviewG2Shape)
-    )
+                .height(54.dp)
+                .background(Color(redAnim.value, greenAnim.value, blueAnim.value), colorPreviewG2Shape)
+        )
 
-    Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(16.dp))
 
-    OutlinedTextField(
-        value = hexText,
-        onValueChange = { newValue ->
-            onHexChange(newValue)
-            try {
-                val parsed = android.graphics.Color.parseColor(newValue)
-                onInstantColorChange(parsed)
-                val hexSpec = tween<Float>(800, easing = FastOutSlowInEasing)
-                scope.launch { redAnim.animateTo(android.graphics.Color.red(parsed)/255f, hexSpec) }
-                scope.launch { greenAnim.animateTo(android.graphics.Color.green(parsed)/255f, hexSpec) }
-                scope.launch { blueAnim.animateTo(android.graphics.Color.blue(parsed)/255f, hexSpec) }
-            } catch (_: Exception) {}
-        },
-        label = { Text("颜色代码 (HEX)") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().onFocusChanged { onHexFocusChange(it.isFocused) },
-        shape = RoundedCornerShape(14.dp)
-    )
+        OutlinedTextField(
+            value = hexText,
+            onValueChange = { newValue ->
+                onHexChange(newValue)
+                try {
+                    val parsed = android.graphics.Color.parseColor(newValue)
+                    onInstantColorChange(parsed)
+                    val hexSpec = tween<Float>(800, easing = FastOutSlowInEasing)
+                    scope.launch { redAnim.animateTo(android.graphics.Color.red(parsed)/255f, hexSpec) }
+                    scope.launch { greenAnim.animateTo(android.graphics.Color.green(parsed)/255f, hexSpec) }
+                    scope.launch { blueAnim.animateTo(android.graphics.Color.blue(parsed)/255f, hexSpec) }
+                } catch (_: Exception) {}
+            },
+            label = { Text("颜色代码 (HEX)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { onHexFocusChange(it.isFocused) },
+            shape = RoundedCornerShape(14.dp)
+        )
 
-    Spacer(Modifier.height(20.dp)); Text("RGB 自定义调色", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-    Spacer(Modifier.height(12.dp))
-    RgbSliders(redAnim, greenAnim, blueAnim, spacing = 10) { onInstantColorChange(null) }
+        Spacer(Modifier.height(20.dp)); Text("RGB 自定义调色", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(12.dp))
+        RgbSliders(redAnim, greenAnim, blueAnim, spacing = 10) { onInstantColorChange(null) }
 
-    Spacer(Modifier.height(24.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("色彩预设", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(24.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("色彩预设", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
-        AnimatedVisibility(visible = !isCurrentInPresets && effectiveArgb != 0) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    // 保存目标可由调用方指定（默认：线条色的预设）
-                    if (onSavePreset != null) onSavePreset(currentColorArgb)
-                    else ThemeSettings.addUserPreset(context, currentColorArgb)
-                    onInstantColorChange(currentColorArgb)
-                }
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                    Icon(Icons.Default.Add, null, Modifier.size(16.dp), MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(4.dp))
-                    Text("保存为预设", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-
-    Spacer(Modifier.height(16.dp))
-
-    // 折叠阈值：4 行（6 个一行 × 4）= 24，超出才显示「展开全部」
-    val maxCollapsedCount = 24
-    val visiblePresets = if (isPresetsExpanded) allPresets else allPresets.take(maxCollapsedCount)
-    val chunkedRows = visiblePresets.chunked(6)
-
-    Column(modifier = Modifier.fillMaxWidth().animateContentSize()) {
-        for (rowIndex in chunkedRows.indices) {
-            val rowColors = chunkedRows[rowIndex]
-            Row(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.Start) {
-                for (colIndex in rowColors.indices) {
-                    val preset = rowColors[colIndex]
-                    val presetArgb = preset.toArgb()
-                    val isSelected = effectiveArgb == presetArgb
-                    val isDefault = defaultPresets.contains(preset)
-                    val isBlocked = blockedColor != null && presetArgb == blockedColor
-
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        PresetColorCircle(
-                            preset = preset,
-                            isSelected = isSelected,
-                            isDefault = isDefault,
-                            isDisabled = isBlocked,
-                            onClick = {
-                                if (isBlocked) {
-                                    Toast.makeText(context, "该颜色与背景相同，如需使用该线条颜色请先更换背景颜色", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    focusManager.clearFocus()
-                                    onInstantColorChange(presetArgb)
-
-                                    val spec = tween<Float>(800, easing = FastOutSlowInEasing)
-                                    scope.launch { redAnim.animateTo(preset.red, spec) }
-                                    scope.launch { greenAnim.animateTo(preset.green, spec) }
-                                    scope.launch { blueAnim.animateTo(preset.blue, spec) }
-                                }
-                            },
-                            onLongClick = {
-                                if (!isDefault) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                    // 删除目标可由调用方指定（默认：线条色的预设）
-                                    if (onRemovePreset != null) onRemovePreset(preset.toArgb())
-                                    else ThemeSettings.removeUserPreset(context, preset.toArgb())
-                                }
-                            }
-                        )
+            AnimatedVisibility(visible = !isCurrentInPresets && effectiveArgb != 0) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            // 保存目标可由调用方指定（默认：线条色的预设）
+                            if (onSavePreset != null) onSavePreset(currentColorArgb)
+                            else ThemeSettings.addUserPreset(context, currentColorArgb)
+                            onInstantColorChange(currentColorArgb)
+                        }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Icon(Icons.Default.Add, null, Modifier.size(16.dp), MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(4.dp))
+                        Text("保存为预设", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                 }
-                for (i in 0 until (6 - rowColors.size)) {
-                    Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // 折叠阈值：4 行（6 个一行 × 4）= 24，超出才显示「展开全部」
+        val maxCollapsedCount = 24
+        val visiblePresets = if (isPresetsExpanded) allPresets else allPresets.take(maxCollapsedCount)
+        val chunkedRows = visiblePresets.chunked(6)
+
+        Column(modifier = Modifier.fillMaxWidth().animateContentSize()) {
+            for (rowIndex in chunkedRows.indices) {
+                val rowColors = chunkedRows[rowIndex]
+                Row(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.Start) {
+                    for (colIndex in rowColors.indices) {
+                        val preset = rowColors[colIndex]
+                        val presetArgb = preset.toArgb()
+                        val isSelected = effectiveArgb == presetArgb
+                        val isDefault = defaultPresets.contains(preset)
+                        val isBlocked = blockedColor != null && presetArgb == blockedColor
+
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            PresetColorCircle(
+                                preset = preset,
+                                isSelected = isSelected,
+                                isDefault = isDefault,
+                                isDisabled = isBlocked,
+                                onClick = {
+                                    if (isBlocked) {
+                                        Toast.makeText(context, "该颜色与背景相同，如需使用该线条颜色请先更换背景颜色", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        focusManager.clearFocus()
+                                        onInstantColorChange(presetArgb)
+
+                                        val spec = tween<Float>(800, easing = FastOutSlowInEasing)
+                                        scope.launch { redAnim.animateTo(preset.red, spec) }
+                                        scope.launch { greenAnim.animateTo(preset.green, spec) }
+                                        scope.launch { blueAnim.animateTo(preset.blue, spec) }
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isDefault) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        // 删除目标可由调用方指定（默认：线条色的预设）
+                                        if (onRemovePreset != null) onRemovePreset(preset.toArgb())
+                                        else ThemeSettings.removeUserPreset(context, preset.toArgb())
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    for (i in 0 until (6 - rowColors.size)) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
-    }
 
-    if (allPresets.size > maxCollapsedCount) {
-        Text(
-            text = if (isPresetsExpanded) "收起预设" else "展开全部 (${allPresets.size})",
-            fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(8.dp)).clickable {
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                onPresetsExpandedChange(!isPresetsExpanded)
-            }.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-    }
+        if (allPresets.size > maxCollapsedCount) {
+            Text(
+                text = if (isPresetsExpanded) "收起预设" else "展开全部 (${allPresets.size})",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(8.dp)).clickable {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onPresetsExpandedChange(!isPresetsExpanded)
+                }.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
     }
 }
 
 // 渐变色条面板
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MultiColorModePanel(
     onSegmentLengthChange: ((Float) -> Unit)? = null,
@@ -713,7 +712,6 @@ fun MultiColorModePanel(
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PresetColorCircle(
     preset: Color, isSelected: Boolean, isDefault: Boolean,
@@ -760,9 +758,13 @@ fun PresetColorCircle(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsPage() {
+@Suppress("DEPRECATION")
+fun SettingsPage(
+    pageVisible: Boolean = false,
+    whipState: WhipTailState? = null,
+    topBarHazeState: HazeState? = null
+) {
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
@@ -784,23 +786,23 @@ fun SettingsPage() {
     var realtimeThickness by remember { mutableFloatStateOf(ThemeSettings.testLineThickness) }
     var realtimeSegmentLength by remember { mutableFloatStateOf(if (ThemeSettings.multiColorSegmentLength == 0f) 1f else ThemeSettings.multiColorSegmentLength) }
     var isDragging by remember { mutableStateOf(false) }
-    val isG2Enabled = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("is_g2_enabled", false)
+    val isG2Enabled = ThemeSettings.isG2Enabled(context.getSharedPreferences("settings", Context.MODE_PRIVATE))
 
     // 动画触发器
     var animationTrigger by remember { mutableIntStateOf(0) }
 
     // 屏幕宽度检测
     val configuration = LocalConfiguration.current
-    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
-    var wasVisible by remember { mutableStateOf(false) }
-    var lastX by remember { mutableFloatStateOf(Float.NaN) }
+    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
 
-    // 顶级动画状态管理
-    val cardAlphas = remember { List(6) { Animatable(0f) } }
-    val cardOffsetsY = remember { List(6) { Animatable(30f) } }
+    // 顶级动画状态管理：不在当前页时直接保持可见(1f)，保证第一次从主页甩尾滑过来不会透明空白
+    val cardAlphas = remember { List(6) { Animatable(if (pageVisible) 0f else 1f) } }
+    val cardOffsetsY = remember { List(6) { Animatable(if (pageVisible) 30f else 0f) } }
+    val cardYs = remember { List(6) { FloatArray(1) } }
 
-    // 统一瀑布流入场动画（仅在进入页面/切回时触发）
+    // 统一瀑布流入场动画（仅在打开/从子页面回到本页时触发）
     LaunchedEffect(animationTrigger) {
+        if (animationTrigger == 0) return@LaunchedEffect
         // 关动效，或从横幅跳转过来（跳过这一次淡入）⇒ 直接到位
         if (!ThemeSettings.isAnimationEnabled || SettingsNavRequests.skipEnterAnimation) {
             for (i in 0 until 6) {
@@ -833,11 +835,12 @@ fun SettingsPage() {
         }
     }
 
-    // 处理后台回到前台
+    // 处理后台回到前台（仅当前就在设置页时才重播淡入）
+    val latestPageVisible by rememberUpdatedState(pageVisible)
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_RESUME && latestPageVisible) {
                 animationTrigger++
             }
         }
@@ -854,6 +857,7 @@ fun SettingsPage() {
                 ThemeSettings.isMultiColorMode,
                 ThemeSettings.multiColorSelectedColors,
                 realtimeSegmentLength,
+                ThemeSettings.useG1CurveEnabled,
                 ThemeSettings.isLegacyCurveEnabled
             )
         }.drop(1).collect {
@@ -881,7 +885,35 @@ fun SettingsPage() {
     val backgroundColor = MaterialTheme.colorScheme.background
 
     val listState = rememberLazyListState()
-    val hazeState = remember { HazeState() }
+    val fallbackHazeState = remember { HazeState() }
+    val hazeState = topBarHazeState ?: fallbackHazeState
+
+    val titleState = remember { CollapsingTitleState() }
+    val headerScrollPx = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
+    else listState.firstVisibleItemScrollOffset.toFloat()
+    val collapseThresholdPx = 90f
+    val isTopBarCollapsed = headerScrollPx > collapseThresholdPx
+    var lastTopBarCollapsed by remember { mutableStateOf(isTopBarCollapsed) }
+    if (isTopBarCollapsed && !lastTopBarCollapsed && titleState.hasHeader) {
+        titleState.flightStartCenter = titleState.headerCenter
+    }
+    lastTopBarCollapsed = isTopBarCollapsed
+
+    val titleTargetProgress = when {
+        isTopBarCollapsed -> 1f
+        listState.isScrollInProgress -> (headerScrollPx / collapseThresholdPx).coerceIn(0f, 1f) * 0.42f
+        else -> 0f
+    }
+    val rawTitleProgress by animateFloatAsState(
+        targetValue = titleTargetProgress,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 380f,
+            visibilityThreshold = 0.0002f
+        ),
+        label = "settingsTitleFlyProgress"
+    )
+    val titleFlyActive = ThemeSettings.isAnimationEnabled && titleState.hasHeader && titleState.hasTopBar
 
     // "使用旧版曲线"开关高亮：灰度矩形铺满卡片内容区，呼吸式淡入淡出
     var legacyCurveFlash by remember { mutableStateOf(false) }
@@ -938,34 +970,57 @@ fun SettingsPage() {
         legacyCurveFlash = true
     }
 
+    val topBarAlpha by animateFloatAsState(
+        targetValue = if (isTopBarCollapsed) 1f else 0f,
+        animationSpec = tween(450),
+        label = "topBarAlpha"
+    )
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            // Tab 可见性检测放在满宽 Box 上
+            // Tab 可见性检测放在满宽 Box 上（切页不再重播淡入，改由甩尾动画接管）
             .onGloballyPositioned { coords ->
-                val currentX = coords.positionInWindow().x
-                if (currentX != lastX) {
-                    val isVisibleNow = currentX > -screenWidthPx / 2 && currentX < screenWidthPx / 2
-                    if (isVisibleNow && !wasVisible) {
-                        animationTrigger++
-                    }
-                    wasVisible = isVisibleNow
-                    lastX = currentX
-                }
+                titleState.rootCoords = coords
             }
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (!ThemeSettings.topBarGradientBlur) Modifier.fadeOutAtTop(
+                        fadeEnd = statusBarTopDp + 88.dp,
+                        strength = { topBarAlpha }
+                    ) else Modifier
+                )
+        ) {
         LazyColumn(
             state = listState,
+            contentPadding = PaddingValues(horizontal = 24.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxHeight()
                 // 大屏适配：内容限宽居中
                 .widthIn(max = DeviceUtils.FormMaxWidth)
-                .hazeSource(hazeState)
-                .padding(horizontal = 24.dp)
+                .hazeSource(hazeState, zIndex = 1f)
         ) {
             item { Spacer(Modifier.statusBarsPadding()); Spacer(modifier = Modifier.height(80.dp)) }
-            item { Text(text = "设置", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Black); Spacer(modifier = Modifier.height(24.dp)) }
+            item {
+                Text(
+                    text = "设置",
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .onGloballyPositioned { titleState.recordHeader(it) }
+                        .graphicsLayer {
+                            this.alpha = if (!titleFlyActive || rawTitleProgress <= 0.0005f) 1f else 0f
+                        }
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+            }
 
             // 1. 外观设置
             item {
@@ -973,7 +1028,12 @@ fun SettingsPage() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
-                        .graphicsLayer { this.alpha = cardAlphas[0].value; this.translationY = cardOffsetsY[0].value },
+                        .trackScreenYCenter(cardYs[0])
+                        .graphicsLayer {
+                            this.alpha = cardAlphas[0].value
+                            this.translationY = cardOffsetsY[0].value
+                            this.translationX = whipState?.offsetPxAtYFraction(cardYs[0][0] / screenHeightPx, this.density) ?: 0f
+                        },
                     shape = g2CardShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
@@ -1067,18 +1127,18 @@ fun SettingsPage() {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text("顶栏渐变模糊", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                             Spacer(Modifier.width(8.dp))
-                                                Surface(
-                                                    shape = RoundedCornerShape(9.dp),
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                                ) {
-                                                    Text(
-                                                        text = "实验性",
-                                                        modifier = Modifier.padding(horizontal = 6.5.dp),
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = "实验性",
+                                                    modifier = Modifier.padding(horizontal = 6.5.dp),
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                         Text(text = if (ThemeSettings.topBarGradientBlur) "顶栏使用渐变模糊呈现" else "开启后顶栏将使用渐变模糊呈现", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -1115,18 +1175,18 @@ fun SettingsPage() {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text("关于页卡片模糊", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                             Spacer(Modifier.width(8.dp))
-                                                Surface(
-                                                    shape = RoundedCornerShape(9.dp),
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                                ) {
-                                                    Text(
-                                                        text = "实验性",
-                                                        modifier = Modifier.padding(horizontal = 6.5.dp),
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = "实验性",
+                                                    modifier = Modifier.padding(horizontal = 6.5.dp),
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                         Text(text = "关于页卡片背景毛玻璃效果", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -1249,7 +1309,12 @@ fun SettingsPage() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
-                        .graphicsLayer { this.alpha = cardAlphas[1].value; this.translationY = cardOffsetsY[1].value },
+                        .trackScreenYCenter(cardYs[1])
+                        .graphicsLayer {
+                            this.alpha = cardAlphas[1].value
+                            this.translationY = cardOffsetsY[1].value
+                            this.translationX = whipState?.offsetPxAtYFraction(cardYs[1][0] / screenHeightPx, this.density) ?: 0f
+                        },
                     shape = g2CardShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
@@ -1282,7 +1347,12 @@ fun SettingsPage() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
-                        .graphicsLayer { this.alpha = cardAlphas[2].value; this.translationY = cardOffsetsY[2].value },
+                        .trackScreenYCenter(cardYs[2])
+                        .graphicsLayer {
+                            this.alpha = cardAlphas[2].value
+                            this.translationY = cardOffsetsY[2].value
+                            this.translationX = whipState?.offsetPxAtYFraction(cardYs[2][0] / screenHeightPx, this.density) ?: 0f
+                        },
                     shape = g2CardShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
@@ -1349,69 +1419,102 @@ fun SettingsPage() {
 
                                 Spacer(Modifier.height(16.dp))
 
-                                // 使用旧版曲线 (仅系统默认模式)
-                                val legacyDisabled = ThemeSettings.useCustomRadius || !ThemeSettings.isCenterDataAvailable
-                                val legacyAlpha by animateFloatAsState(
-                                    targetValue = if (legacyDisabled) 0.4f else 1f,
-                                    animationSpec = tween(300),
-                                    label = "legacyAlpha"
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        // 记录窗口 y，供滚动定位
-                                        .onGloballyPositioned { legacySwitchY = it.positionInWindow().y }
-                                        // 高亮：灰度矩形，横向铺到卡片内容边缘
-                                        .drawBehind {
-                                            if (legacyCurveFlashAlpha > 0f) {
-                                                val insetH = 20.dp.toPx()
-                                                val insetV = 10.dp.toPx()
-                                                drawRect(
-                                                    color = legacyCurveFlashColor.copy(alpha = legacyCurveFlashAlpha),
-                                                    topLeft = Offset(-insetH, -insetV),
-                                                    size = Size(size.width + insetH * 2, size.height + insetV * 2)
+                                // 曲线选项：读不到圆角数据时整块不显示（内部自动回退旧版曲线）
+                                AnimatedVisibility(
+                                    visible = ThemeSettings.isCenterDataAvailable,
+                                    enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(300)),
+                                    exit = shrinkVertically(tween(300, easing = FastOutSlowInEasing)) + fadeOut(tween(300))
+                                ) {
+                                    Column {
+                                        val curveSwitchDisabled = ThemeSettings.useCustomRadius
+                                        val curveSwitchAlpha by animateFloatAsState(
+                                            targetValue = if (curveSwitchDisabled) 0.4f else 1f,
+                                            animationSpec = tween(300),
+                                            label = "curveSwitchAlpha"
+                                        )
+                                        // 使用 G1 曲线（关闭 = 柔弧连续曲率，默认）
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                // 记录窗口 y，供滚动定位与高亮
+                                                .onGloballyPositioned { legacySwitchY = it.positionInWindow().y }
+                                                .drawBehind {
+                                                    if (legacyCurveFlashAlpha > 0f) {
+                                                        val insetH = 20.dp.toPx()
+                                                        val insetV = 10.dp.toPx()
+                                                        drawRect(
+                                                            color = legacyCurveFlashColor.copy(alpha = legacyCurveFlashAlpha),
+                                                            topLeft = Offset(-insetH, -insetV),
+                                                            size = Size(size.width + insetH * 2, size.height + insetV * 2)
+                                                        )
+                                                    }
+                                                }
+                                                .alpha(curveSwitchAlpha)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).animateContentSize()) {
+                                                Text("使用 G1 曲线", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                                Text(
+                                                    text = if (ThemeSettings.useG1CurveEnabled) "当前使用系统圆弧曲线" else "关闭时使用柔弧连续曲率（默认）",
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 18.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(top = 4.dp)
+                                                )
+                                                AnimatedVisibility(
+                                                    visible = ThemeSettings.isCenterDataAvailable && ThemeSettings.useCustomRadius,
+                                                    enter = slideInVertically(tween(300)) + fadeIn(tween(300)),
+                                                    exit = slideOutVertically(tween(300)) + fadeOut(tween(300))
+                                                ) {
+                                                    Text(
+                                                        "仅系统默认模式生效，请先关闭「自定义圆角半径」",
+                                                        fontSize = 12.sp,
+                                                        lineHeight = 18.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(top = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                            Switch(
+                                                checked = ThemeSettings.useG1CurveEnabled,
+                                                enabled = !curveSwitchDisabled,
+                                                onCheckedChange = { enabled ->
+                                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                    ThemeSettings.saveUseG1CurveConfig(context, enabled)
+                                                }
+                                            )
+                                        }
+                                        // 使用旧版曲线：仅开启 G1 曲线后出现
+                                        AnimatedVisibility(
+                                            visible = ThemeSettings.useG1CurveEnabled,
+                                            enter = expandVertically(tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(300)),
+                                            exit = shrinkVertically(tween(300, easing = FastOutSlowInEasing)) + fadeOut(tween(300))
+                                        ) {
+                                            val legacyDisabled = ThemeSettings.useCustomRadius
+                                            val legacyAlpha by animateFloatAsState(
+                                                targetValue = if (legacyDisabled) 0.4f else 1f,
+                                                animationSpec = tween(300),
+                                                label = "legacyAlpha"
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .padding(top = 12.dp)
+                                                    .alpha(legacyAlpha)
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f).animateContentSize()) {
+                                                    Text("使用旧版曲线", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                                }
+                                                Switch(
+                                                    checked = ThemeSettings.isLegacyCurveEnabled,
+                                                    enabled = !legacyDisabled,
+                                                    onCheckedChange = { enabled ->
+                                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                        ThemeSettings.saveLegacyCurveConfig(context, enabled)
+                                                    }
                                                 )
                                             }
                                         }
-                                        .alpha(legacyAlpha)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).animateContentSize()) {
-                                        Text("使用旧版曲线", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                        AnimatedVisibility(
-                                            visible = !ThemeSettings.isCenterDataAvailable,
-                                            enter = slideInVertically(tween(300)) + fadeIn(tween(300)),
-                                            exit = slideOutVertically(tween(300)) + fadeOut(tween(300))
-                                        ) {
-                                            Text(
-                                                "设备不支持新曲线，已自动启用旧版曲线",
-                                                fontSize = 12.sp,
-                                                lineHeight = 18.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(top = 4.dp)
-                                            )
-                                        }
-                                        AnimatedVisibility(
-                                            visible = ThemeSettings.isCenterDataAvailable && ThemeSettings.useCustomRadius,
-                                            enter = slideInVertically(tween(300)) + fadeIn(tween(300)),
-                                            exit = slideOutVertically(tween(300)) + fadeOut(tween(300))
-                                        ) {
-                                            Text(
-                                                "仅系统默认模式生效，请先关闭「自定义圆角半径」",
-                                                fontSize = 12.sp,
-                                                lineHeight = 18.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(top = 4.dp)
-                                            )
-                                        }
                                     }
-                                    Switch(
-                                        checked = ThemeSettings.isLegacyCurveEnabled,
-                                        enabled = !legacyDisabled,
-                                        onCheckedChange = { enabled ->
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            ThemeSettings.saveLegacyCurveConfig(context, enabled)
-                                        }
-                                    )
                                 }
 
                                 HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
@@ -1582,7 +1685,12 @@ fun SettingsPage() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
-                        .graphicsLayer { this.alpha = cardAlphas[3].value; this.translationY = cardOffsetsY[3].value },
+                        .trackScreenYCenter(cardYs[3])
+                        .graphicsLayer {
+                            this.alpha = cardAlphas[3].value
+                            this.translationY = cardOffsetsY[3].value
+                            this.translationX = whipState?.offsetPxAtYFraction(cardYs[3][0] / screenHeightPx, this.density) ?: 0f
+                        },
                     shape = g2CardShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
@@ -1627,7 +1735,12 @@ fun SettingsPage() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
-                        .graphicsLayer { this.alpha = cardAlphas[4].value; this.translationY = cardOffsetsY[4].value },
+                        .trackScreenYCenter(cardYs[4])
+                        .graphicsLayer {
+                            this.alpha = cardAlphas[4].value
+                            this.translationY = cardOffsetsY[4].value
+                            this.translationX = whipState?.offsetPxAtYFraction(cardYs[4][0] / screenHeightPx, this.density) ?: 0f
+                        },
                     shape = g2CardShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
@@ -1712,7 +1825,12 @@ fun SettingsPage() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
-                        .graphicsLayer { this.alpha = cardAlphas[5].value; this.translationY = cardOffsetsY[5].value },
+                        .trackScreenYCenter(cardYs[5])
+                        .graphicsLayer {
+                            this.alpha = cardAlphas[5].value
+                            this.translationY = cardOffsetsY[5].value
+                            this.translationX = whipState?.offsetPxAtYFraction(cardYs[5][0] / screenHeightPx, this.density) ?: 0f
+                        },
                     shape = g2CardShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
@@ -1755,7 +1873,7 @@ fun SettingsPage() {
                                 // 指示块可滑动、松手弹簧吸附
                                 SegmentedSlideSelector(
                                     items = listOf("gitee" to "Gitee", "github" to "GitHub"),
-                                    selected = ThemeSettings.updateDownloadSource ?: "gitee",
+                                    selected = ThemeSettings.updateDownloadSource,
                                     onSelect = { source ->
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         ThemeSettings.saveUpdateSource(context, source)
@@ -1769,60 +1887,54 @@ fun SettingsPage() {
 
             item { Spacer(modifier = Modifier.height(200.dp)) }
         }
+        }
 
-        // 顶栏：上划越过小阈值后整体淡入（固定时长动画，与滑动距离解耦）。
-        // 列表第 0 项是顶部留白 Spacer，index>0 时至少已滚过一个 Spacer，
-        // 因此再叠加 offset>30 让上划一开始就出现；时长放慢到 450ms，避免突兀
-        val topBarAlpha by animateFloatAsState(
-            targetValue = if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 30) 1f else 0f,
-            animationSpec = tween(450),
-            label = "topBarAlpha"
-        )
-        // thin 样式在组合期计算
-        val topBarThinStyle = HazeMaterials.thin(containerColor = MaterialTheme.colorScheme.background)
+        // 顶栏：模糊/渐变底带独立淡入，标题由飞跃层与落地小标题无缝接力
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                // graphicsLayer 必须在模糊/背景之前（外层）：让 alpha 同时作用于模糊色带与文字
-                .graphicsLayer { this.alpha = topBarAlpha }
-                .then(
-                    if (ThemeSettings.topBarGradientBlur) {
-                        Modifier.hazeEffect(hazeState) {
-                            style = topBarThinStyle
-                            progressive = HazeProgressive.verticalGradient(startIntensity = 1f, endIntensity = 0f)
-                        }
-                    } else {
-                        Modifier
-                            .background(
-                                Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
-                                        0.14f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                                        0.30f to MaterialTheme.colorScheme.background.copy(alpha = 0.84f),
-                                        0.46f to MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                                        0.62f to MaterialTheme.colorScheme.background.copy(alpha = 0.50f),
-                                        0.80f to MaterialTheme.colorScheme.background.copy(alpha = 0.20f),
-                                        1f to MaterialTheme.colorScheme.background.copy(alpha = 0f)
-                                    )
-                                )
-                            )
-                            .padding(bottom = 32.dp)
-                    }
-                )
-                .statusBarsPadding()
-                .heightIn(min = 56.dp)
-                .padding(start = 24.dp, end = 24.dp),
-            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "设置",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
-            )
+            if (ThemeSettings.topBarGradientBlur) {
+                TopBarHazeBand(
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { this.alpha = topBarAlpha }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (ThemeSettings.topBarGradientBlur) Modifier else Modifier.padding(bottom = 32.dp))
+                    .statusBarsPadding()
+                    .heightIn(min = 56.dp)
+                    .padding(start = 24.dp, end = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "设置",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .onGloballyPositioned { titleState.recordTopBar(it) }
+                        .graphicsLayer {
+                            this.alpha = if (!titleFlyActive) topBarAlpha
+                            else if (rawTitleProgress >= 0.9995f) 1f else 0f
+                        }
+                )
+            }
         }
+
+        FlyingTitleOverlay(
+            text = "设置",
+            state = titleState,
+            rawProgress = rawTitleProgress,
+            isCollapsed = isTopBarCollapsed,
+            active = titleFlyActive
+        )
 
 
 
@@ -1837,7 +1949,6 @@ fun SettingsPage() {
                 realtimeSegmentLength = realtimeSegmentLength,
                 isDragging = isDragging,
                 isG2Enabled = isG2Enabled,
-                isLegacyCurveEnabled = ThemeSettings.isLegacyCurveEnabled,
                 offTLX = prefs.getFloat("r_tl_x", 0f), offTLY = prefs.getFloat("r_tl_y", 0f),
                 offTRX = prefs.getFloat("r_tr_x", 0f), offTRY = prefs.getFloat("r_tr_y", 0f),
                 offBLX = prefs.getFloat("r_bl_x", 0f), offBLY = prefs.getFloat("r_bl_y", 0f),
@@ -1848,6 +1959,7 @@ fun SettingsPage() {
 }
 
 @Composable
+@Suppress("DEPRECATION")
 fun BrightnessSettingsContent() {
     val context = LocalContext.current
     val view = LocalView.current

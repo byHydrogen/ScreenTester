@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import dev.chrisbanes.haze.HazeProgressive
@@ -58,10 +59,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -75,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,7 +97,12 @@ private class HomeCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomePage() {
+@Suppress("DEPRECATION")
+fun HomePage(
+    pageVisible: Boolean = true,
+    whipState: WhipTailState? = null,
+    topBarHazeState: HazeState? = null
+) {
     val context = LocalContext.current
     val view = LocalView.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -143,10 +150,11 @@ fun HomePage() {
 
     // 动画状态核心管理
     var animationTrigger by remember { mutableIntStateOf(0) }
+    val latestPageVisible by rememberUpdatedState(pageVisible)
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_RESUME && latestPageVisible) {
                 animationTrigger++
             }
         }
@@ -169,9 +177,7 @@ fun HomePage() {
 
     // 屏幕宽度检测（用于判断页面是否可见）
     val configuration = LocalConfiguration.current
-    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
-    var wasVisible by remember { mutableStateOf(false) }
-    var lastX by remember { mutableFloatStateOf(Float.NaN) }
+    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
 
     // 测试项数据列表
     val testItems = listOf(
@@ -183,7 +189,8 @@ fun HomePage() {
         Triple("屏幕 HDR 检测", "检测是否支持显示 HDR", Icons.Default.WbSunny) to HDRTestActivity::class.java,
         Triple("屏幕触控测试", "通过网格填充检测屏幕断触与死角", Icons.Default.Gesture) to TouchTestActivity::class.java,
         Triple("多指触控检测", "检测屏幕支持的最大同时触控点数", Icons.Default.TouchApp) to MultiTouchActivity::class.java,
-        Triple("触控采样率测试", "实时检测屏幕触控响应频率 (Hz)", Icons.Default.Speed) to TouchSamplingActivity::class.java
+        Triple("触控采样率测试", "实时检测屏幕触控响应频率 (Hz)", Icons.Default.Speed) to TouchSamplingActivity::class.java,
+        Triple("屏幕直尺", "手机当直尺，临时量个小东西", Icons.Default.Straighten) to RulerTestActivity::class.java
     )
 
     // 搜索关键词映射
@@ -196,11 +203,42 @@ fun HomePage() {
         listOf("屏幕HDR检测", "屏幕 HDR 检测"),
         listOf("屏幕触控测试", "断触"),
         listOf("多指触控检测", "多点"),
-        listOf("触控采样率测试", "采样率", "Hz")
+        listOf("触控采样率测试", "采样率", "Hz"),
+        listOf("屏幕直尺", "直尺", "尺子", "测量", "ruler")
     )
 
     val gridState = rememberLazyGridState()
-    val hazeState = remember { HazeState() }
+    val fallbackHazeState = remember { HazeState() }
+    val hazeState = topBarHazeState ?: fallbackHazeState
+
+    // 标题飞跃动画状态
+    val titleState = remember { CollapsingTitleState() }
+    val headerScrollPx = if (gridState.firstVisibleItemIndex > 0) Float.MAX_VALUE
+    else gridState.firstVisibleItemScrollOffset.toFloat()
+    val collapseThresholdPx = 120f
+    val isTopBarCollapsed = headerScrollPx > collapseThresholdPx
+    var lastTopBarCollapsed by remember { mutableStateOf(isTopBarCollapsed) }
+    if (isTopBarCollapsed && !lastTopBarCollapsed && titleState.hasHeader) {
+        titleState.flightStartCenter = titleState.headerCenter
+    }
+    lastTopBarCollapsed = isTopBarCollapsed
+
+    // 半跟手：过阈前跟着手指预备位移缩小(0→0.42)，过阈自动飞完；未过阈松手则轻柔回位
+    val titleTargetProgress = when {
+        isTopBarCollapsed -> 1f
+        gridState.isScrollInProgress -> (headerScrollPx / collapseThresholdPx).coerceIn(0f, 1f) * 0.42f
+        else -> 0f
+    }
+    val rawTitleProgress by animateFloatAsState(
+        targetValue = titleTargetProgress,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 380f,
+            visibilityThreshold = 0.0002f
+        ),
+        label = "homeTitleFlyProgress"
+    )
+    val titleFlyActive = ThemeSettings.isAnimationEnabled && titleState.hasHeader && titleState.hasTopBar
 
     // 卡片模型与过滤结果：搜索时驱动网格重排（key 为稳定原始下标）
     val allCards = testItems.mapIndexed { index, item ->
@@ -210,51 +248,76 @@ fun HomePage() {
         searchKeywords[card.originalIndex].any { it.contains(searchQuery, true) }
     }
 
+    val isLarge = DeviceUtils.isLargeScreen()
+    val topBarAlpha by animateFloatAsState(
+        targetValue = if (isTopBarCollapsed) 1f else 0f,
+        animationSpec = tween(450),
+        label = "topBarAlpha"
+    )
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             // Tab 可见性检测放在满宽 Box 上
             .onGloballyPositioned { coords ->
-                val currentX = coords.positionInWindow().x
-                if (currentX != lastX) {
-                    val isVisibleNow = currentX > -screenWidthPx / 2 && currentX < screenWidthPx / 2
-                    if (isVisibleNow && !wasVisible) {
-                        // 切回主页时清空搜索框并重新触发入场
-                        clearSearch()
-                        animationTrigger++
-                    }
-                    wasVisible = isVisibleNow
-                    lastX = currentX
-                }
+                titleState.rootCoords = coords
             }
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (!ThemeSettings.topBarGradientBlur) Modifier.fadeOutAtTop(
+                        fadeEnd = statusBarTopDp + 88.dp,
+                        strength = { topBarAlpha }
+                    ) else Modifier
+                )
+        ) {
         LazyVerticalGrid(
             state = gridState,
             // 自适应列数，最小列宽按屏幕分档：
             // 手机（sw<600dp）用 150dp —— 360dp 宽的 720p 机型也能排 2 列（168dp 会算出 1 列），
             //   横屏/较宽竖屏自动加列；大屏（sw≥600dp）用 168dp，平板 3~4 列
             columns = if (ThemeSettings.isGridView) {
-                if (DeviceUtils.isLargeScreen()) GridCells.Adaptive(168.dp) else GridCells.Adaptive(150.dp)
+                if (isLarge) GridCells.Adaptive(168.dp) else GridCells.Adaptive(150.dp)
             } else GridCells.Fixed(1),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxHeight()
                 // 大屏适配：内容限宽居中
                 .widthIn(max = DeviceUtils.ContentMaxWidth)
-                .hazeSource(hazeState)
-                .padding(horizontal = 24.dp)
+                .hazeSource(hazeState, zIndex = 1f)
         ) {
             item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Spacer(Modifier.statusBarsPadding())
                     Spacer(modifier = Modifier.height(80.dp))
-                    Text(text = "ScreenTester", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Black)
+                    Text(
+                        text = "ScreenTester",
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .onGloballyPositioned { titleState.recordHeader(it) }
+                            .graphicsLayer {
+                                this.alpha = if (!titleFlyActive || rawTitleProgress <= 0.0005f) 1f else 0f
+                            }
+                    )
                     Spacer(modifier = Modifier.height(20.dp))
-                    // 使用 Box 包裹，实现搜索框变长动画
+                    // 使用 Box 包裹，实现搜索框变长动画（按屏幕 Y 连续计算甩尾）
+                    val searchBarY = remember { FloatArray(1) }
                     Box(
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .trackScreenYCenter(searchBarY)
+                            .graphicsLayer {
+                                translationX = whipState?.offsetPxAtYFraction(searchBarY[0] / screenHeightPx, this.density) ?: 0f
+                            }
                     ) {
                         // 搜索框宽度动画
                         val windowInfo = LocalWindowInfo.current
@@ -384,12 +447,12 @@ fun HomePage() {
                             Surface(
                                 modifier = Modifier
                                     .size(56.dp)
-                                    .clip(searchBoxG2Shape)  // 裁切阴影到按钮形状
+                                    .clip(CircleShape)  // 裁切阴影到按钮形状
                                     .clickable {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         ThemeSettings.saveGridViewConfig(context, !ThemeSettings.isGridView)
                                     },
-                                shape = searchBoxG2Shape,
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(0.7f)
                             ) {
                                 Box(
@@ -401,7 +464,7 @@ fun HomePage() {
                                             fadeIn(tween(300)) togetherWith fadeOut(tween(300))
                                         },
                                         label = "viewModeIcon"
-                                        ) { isGrid ->
+                                    ) { isGrid ->
                                         Icon(
                                             imageVector = if (isGrid) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                                             contentDescription = if (isGrid) "切换到列表视图" else "切换到网格视图",
@@ -415,8 +478,14 @@ fun HomePage() {
                     Spacer(modifier = Modifier.height(12.dp))
 
                     // 更新提示横幅
+                    val updateBannerY = remember { FloatArray(1) }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = GlobalUpdateState.hasNewVersion,
+                        modifier = Modifier
+                            .trackScreenYCenter(updateBannerY)
+                            .graphicsLayer {
+                                translationX = whipState?.offsetPxAtYFraction(updateBannerY[0] / screenHeightPx, this.density) ?: 0f
+                            },
                         enter = expandVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(300)),
                         exit = shrinkVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) + fadeOut(tween(300))
                     ) {
@@ -493,8 +562,14 @@ fun HomePage() {
                         }
                     }
 
+                    val qqBannerY = remember { FloatArray(1) }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showQQBanner,
+                        modifier = Modifier
+                            .trackScreenYCenter(qqBannerY)
+                            .graphicsLayer {
+                                translationX = whipState?.offsetPxAtYFraction(qqBannerY[0] / screenHeightPx, this.density) ?: 0f
+                            },
                         enter = expandVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(300)),
                         exit = shrinkVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) + fadeOut(tween(300))
                     ) {
@@ -556,11 +631,22 @@ fun HomePage() {
                     } catch (e: Exception) {
                         ""
                     }
+                    // 3.0 起 fresh_install 不分新装/升级都会写：只有「本版本全新安装」才不需要横幅，
+                    // 旧版本升上来的都算升级
+                    val lastVersionName = curvePrefs.getString("last_version_name", null)
+                    val freshInstallVersion = curvePrefs.getString("fresh_install_version", null)
+                    val isFreshInstallOfCurrent = curvePrefs.getBoolean("fresh_install", false) && (
+                            if (freshInstallVersion != null) {
+                                freshInstallVersion == currentVersionName
+                            } else {
+                                lastVersionName == null || lastVersionName == currentVersionName
+                            }
+                            )
                     var showCurveBanner by remember {
                         mutableStateOf(
-                            !curvePrefs.getBoolean("fresh_install", false) &&
-                                    !curvePrefs.getBoolean("legacy_curve_banner_shown", false) &&
-                                    !ThemeSettings.useCustomRadius && !ThemeSettings.isLegacyCurveEnabled
+                            !isFreshInstallOfCurrent &&
+                                    !curvePrefs.getBoolean("soft_curve_banner_shown", false) &&
+                                    !ThemeSettings.useCustomRadius && !ThemeSettings.useG1CurveEnabled
                         )
                     }
                     LaunchedEffect(Unit) {
@@ -572,7 +658,7 @@ fun HomePage() {
                     }
                     val markCurveBannerShown = {
                         showCurveBanner = false
-                        curvePrefs.edit().putBoolean("legacy_curve_banner_shown", true).apply()
+                        curvePrefs.edit().putBoolean("soft_curve_banner_shown", true).apply()
                     }
                     LaunchedEffect(showCurveBanner) {
                         if (showCurveBanner) {
@@ -581,8 +667,14 @@ fun HomePage() {
                         }
                     }
 
+                    val curveBannerY = remember { FloatArray(1) }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showCurveBanner,
+                        modifier = Modifier
+                            .trackScreenYCenter(curveBannerY)
+                            .graphicsLayer {
+                                translationX = whipState?.offsetPxAtYFraction(curveBannerY[0] / screenHeightPx, this.density) ?: 0f
+                            },
                         enter = expandVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) + fadeIn(tween(300)),
                         exit = shrinkVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) + fadeOut(tween(300))
                     ) {
@@ -614,13 +706,13 @@ fun HomePage() {
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "圆角曲线已更新",
+                                        text = "圆角曲线已升级为「柔弧」",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Text(
-                                        text = "点击前往设置，可切回旧版曲线",
+                                        text = "点击前往设置，可切换 G1 / 旧版曲线",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                                     )
@@ -645,7 +737,7 @@ fun HomePage() {
             }
 
 
-            // 测试卡片：animateItem 管平滑归位与淡出，手写瀑布管入场
+            // 测试卡片：animateItem 管平滑归位与淡出，手写瀑布管入场，按屏幕 Y 连续计算甩尾
             itemsIndexed(
                 items = visibleCards,
                 key = { _, card -> "card_${card.originalIndex}" },
@@ -689,7 +781,16 @@ fun HomePage() {
                             launch { alpha.animateTo(1f, tween(300)) }
                             offsetY.animateTo(0f, tween(300, easing = FastOutSlowInEasing))
                         }
-                        Box(modifier = Modifier.graphicsLayer { this.alpha = alpha.value; this.translationY = offsetY.value }) {
+                        val cardY = remember { FloatArray(1) }
+                        Box(
+                            modifier = Modifier
+                                .trackScreenYCenter(cardY)
+                                .graphicsLayer {
+                                    this.alpha = alpha.value
+                                    this.translationY = offsetY.value
+                                    this.translationX = whipState?.offsetPxAtYFraction(cardY[0] / screenHeightPx, this.density) ?: 0f
+                                }
+                        ) {
                             HomeCardItem(card) {
                                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                 context.startActivity(Intent(context, card.activityClass))
@@ -701,7 +802,7 @@ fun HomePage() {
 
             // 搜索无结果提示
             if (searchQuery.isNotEmpty()) {
-            item(key = "no_result", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "no_result", span = { GridItemSpan(maxLineSpan) }) {
                     val isNoResult = visibleCards.isEmpty()
 
                     // 使用动画状态来控制显示
@@ -743,59 +844,55 @@ fun HomePage() {
             }
 
             item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { Spacer(modifier = Modifier.height(200.dp)) }
-    }
+        }
+        }
 
-        // 顶栏：上划越过小阈值后整体淡入
-        val topBarAlpha by animateFloatAsState(
-            targetValue = if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 120) 1f else 0f,
-            animationSpec = tween(450),
-            label = "topBarAlpha"
-        )
-        // thin 样式在组合期计算（HazeMaterials.thin 为 @Composable，不能在 hazeEffect 块内调用）
-        val topBarThinStyle = HazeMaterials.thin(containerColor = MaterialTheme.colorScheme.background)
+        // 顶栏：模糊/渐变底带独立淡入，标题由飞跃层与落地小标题无缝接力
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                // graphicsLayer 必须在模糊/背景之前（外层）：让 alpha 同时作用于模糊色带与文字
-                .graphicsLayer { this.alpha = topBarAlpha }
-                .then(
-                    if (ThemeSettings.topBarGradientBlur) {
-                        Modifier.hazeEffect(hazeState) {
-                            style = topBarThinStyle
-                            progressive = HazeProgressive.verticalGradient(startIntensity = 1f, endIntensity = 0f)
-                        }
-                    } else {
-                        Modifier
-                            .background(
-                                Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
-                                        0.14f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                                        0.30f to MaterialTheme.colorScheme.background.copy(alpha = 0.84f),
-                                        0.46f to MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                                        0.62f to MaterialTheme.colorScheme.background.copy(alpha = 0.50f),
-                                        0.80f to MaterialTheme.colorScheme.background.copy(alpha = 0.20f),
-                                        1f to MaterialTheme.colorScheme.background.copy(alpha = 0f)
-                                    )
-                                )
-                            )
-                            .padding(bottom = 32.dp)
-                    }
-                )
-                .statusBarsPadding()
-                .heightIn(min = 56.dp)
-                .padding(start = 24.dp, end = 24.dp),
-            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "ScreenTester",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center
-            )
+            if (ThemeSettings.topBarGradientBlur) {
+                TopBarHazeBand(
+                    hazeState = hazeState,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { this.alpha = topBarAlpha }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (ThemeSettings.topBarGradientBlur) Modifier else Modifier.padding(bottom = 32.dp))
+                    .statusBarsPadding()
+                    .heightIn(min = 56.dp)
+                    .padding(start = 24.dp, end = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "ScreenTester",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .onGloballyPositioned { titleState.recordTopBar(it) }
+                        .graphicsLayer {
+                            this.alpha = if (!titleFlyActive) topBarAlpha
+                            else if (rawTitleProgress >= 0.9995f) 1f else 0f
+                        }
+                )
+            }
         }
+
+        FlyingTitleOverlay(
+            text = "ScreenTester",
+            state = titleState,
+            rawProgress = rawTitleProgress,
+            isCollapsed = isTopBarCollapsed,
+            active = titleFlyActive
+        )
     }
 }
 
@@ -856,58 +953,58 @@ private fun MorphingHomeCard(card: HomeCard, onClick: () -> Unit) {
                 .clip(G2Shapes.gridCard)
                 .drawBehind { drawRect(cardBg) }
                 .clickable { onClick() }
-    ) {
-        // 文字块
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxWidth()
-                .padding(start = textStart, end = textEnd)
-                .onSizeChanged { with(density) { textBlockHeightDp = it.height.toDp() } }
-                .offset { IntOffset(0, textOffsetY.roundToPx()) }
         ) {
-            Text(
-                text = card.title,
-                fontWeight = FontWeight.Bold,
-                fontSize = titleSize.sp,
-                maxLines = 2
-            )
-            Spacer(modifier = Modifier.height(spacerHeight))
-            Text(
-                text = card.subtitle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = subtitleSize.sp,
-                lineHeight = 14.sp,
-                maxLines = 2
-            )
-        }
-        // 图标
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset(x = 16.dp, y = 16.dp)
+            // 文字块
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth()
+                    .padding(start = textStart, end = textEnd)
+                    .onSizeChanged { with(density) { textBlockHeightDp = it.height.toDp() } }
+                    .offset { IntOffset(0, textOffsetY.roundToPx()) }
+            ) {
+                Text(
+                    text = card.title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = titleSize.sp,
+                    maxLines = 2
+                )
+                Spacer(modifier = Modifier.height(spacerHeight))
+                Text(
+                    text = card.subtitle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = subtitleSize.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 2
+                )
+            }
+            // 图标
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = 16.dp, y = 16.dp)
 
-                .size(iconBoxSize)
-                .background(MaterialTheme.colorScheme.primaryContainer, G2Shapes.icon),
-            contentAlignment = Alignment.Center
-        ) {
+                    .size(iconBoxSize)
+                    .background(MaterialTheme.colorScheme.primaryContainer, G2Shapes.icon),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = card.icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+            // 列表态右箭头
             Icon(
-                imageVector = card.icon,
+                imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(iconSize)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f * chevronAlpha),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 16.dp)
+                    .graphicsLayer { this.alpha = chevronAlpha }
             )
-        }
-        // 列表态右箭头
-        Icon(
-            imageVector = Icons.Default.ChevronRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f * chevronAlpha),
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 16.dp)
-                .graphicsLayer { this.alpha = chevronAlpha }
-        )
         }
     }
 }
@@ -1017,7 +1114,6 @@ fun NoResultContent(searchQuery: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UpdateSheetDialog(
     onDismiss: () -> Unit
@@ -1210,10 +1306,10 @@ fun UpdateSheetDialog(
                                         transitionSpec = {
                                             if (targetState > initialState) {
                                                 (slideInVertically { it / 4 } + fadeIn(tween(200))) togetherWith
-                                                (slideOutVertically { -it / 4 } + fadeOut(tween(200)))
+                                                        (slideOutVertically { -it / 4 } + fadeOut(tween(200)))
                                             } else if (targetState < initialState) {
                                                 (slideInVertically { -it / 4 } + fadeIn(tween(200))) togetherWith
-                                                (slideOutVertically { it / 4 } + fadeOut(tween(200)))
+                                                        (slideOutVertically { it / 4 } + fadeOut(tween(200)))
                                             } else {
                                                 fadeIn(tween(200)) togetherWith fadeOut(tween(200))
                                             }
@@ -1239,9 +1335,9 @@ fun UpdateSheetDialog(
                         )
                     }
                 }
-            Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
+            }
         }
-    }
     }
 
     // 流量下载确认弹窗
@@ -1280,4 +1376,76 @@ fun UpdateSheetDialog(
     if (showLinkDialog != null) {
         LinkConfirmDialog(url = showLinkDialog ?: "", onDismiss = { showLinkDialog = null })
     }
+}
+
+class CollapsingTitleState {
+    var rootCoords: LayoutCoordinates? = null
+    var headerCenter by mutableStateOf(Offset.Zero)
+    var headerSize = IntSize.Zero
+    var topBarCenter by mutableStateOf(Offset.Zero)
+    var topBarSize = IntSize.Zero
+    var flightStartCenter = Offset.Zero
+    var hasHeader = false
+    var hasTopBar = false
+
+    fun recordHeader(coords: LayoutCoordinates) {
+        val root = rootCoords ?: return
+        if (!root.isAttached || !coords.isAttached) return
+        val topLeft = root.localPositionOf(coords, Offset.Zero)
+        headerSize = coords.size
+        headerCenter = Offset(topLeft.x + coords.size.width * 0.5f, topLeft.y + coords.size.height * 0.5f)
+        hasHeader = true
+    }
+
+    fun recordTopBar(coords: LayoutCoordinates) {
+        val root = rootCoords ?: return
+        if (!root.isAttached || !coords.isAttached) return
+        val topLeft = root.localPositionOf(coords, Offset.Zero)
+        topBarSize = coords.size
+        topBarCenter = Offset(topLeft.x + coords.size.width * 0.5f, topLeft.y + coords.size.height * 0.5f)
+        hasTopBar = true
+    }
+}
+
+// 标题层动态字重平滑形变
+@Composable
+fun FlyingTitleOverlay(
+    text: String,
+    state: CollapsingTitleState,
+    rawProgress: Float,
+    isCollapsed: Boolean,
+    active: Boolean
+) {
+    val p = rawProgress
+    val isFlying = active && p > 0.0005f && p < 0.9995f
+    // 按 10 为步进改变字重(900→700)：HyperOS 可变字体逐帧顺滑变细，且只缓存少量字形
+    val dynamicWeight = (900 - ((200f * p).toInt() / 10) * 10).coerceIn(700, 900)
+
+    Text(
+        text = text,
+        style = MaterialTheme.typography.displaySmall,
+        fontWeight = FontWeight(dynamicWeight),
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.graphicsLayer {
+            alpha = if (isFlying) 1f else 0f
+            if (isFlying) {
+                val startC = if (isCollapsed) state.flightStartCenter else state.headerCenter
+                val endC = state.topBarCenter
+                val startW = state.headerSize.width.toFloat().coerceAtLeast(1f)
+                val endW = state.topBarSize.width.toFloat().coerceAtLeast(1f)
+                val curW = size.width.coerceAtLeast(1f)
+                val curH = size.height.coerceAtLeast(1f)
+                val targetW = startW + (endW - startW) * p
+                val scale = (targetW / curW).coerceIn(0.4f, 1.2f)
+                val cx = startC.x + (endC.x - startC.x) * p
+                val cy = startC.y + (endC.y - startC.y) * p
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                translationX = cx - curW * 0.5f
+                translationY = cy - curH * 0.5f
+                scaleX = scale
+                scaleY = scale
+            }
+        }
+    )
 }

@@ -100,8 +100,16 @@ class OOBEActivity : ComponentActivity() {
         }
 
         // 全新安装标记（走 OOBE 即首次安装，用于区分新装与旧版本升级）
+        val installVersion = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (_: Exception) {
+            ""
+        }
         getSharedPreferences("app_prefs", MODE_PRIVATE)
-            .edit().putBoolean("fresh_install", true).apply()
+            .edit()
+            .putBoolean("fresh_install", true)
+            .putString("fresh_install_version", installVersion)
+            .apply()
 
         OOBEState.currentStep = 0
         OOBEState.isCompleted = false
@@ -148,7 +156,19 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
 
     // 校准状态
     val calibPrefs = remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
-    var isG2Enabled by remember { mutableStateOf(calibPrefs.getBoolean("is_g2_enabled", false)) }
+    // 首次使用且系统默认曲线为柔弧时默认开启 G2 柔弧；默认是 G1 / 没有历史时默认关
+    val hasCalibrationHistory = remember {
+        calibPrefs.contains("is_g2_enabled") || calibPrefs.contains("calibration_is_linked")
+    }
+    var isG2Enabled by remember { mutableStateOf(ThemeSettings.isG2Enabled(calibPrefs)) }
+    var g2Touched by remember { mutableStateOf(false) }
+    // 首次使用时按当前默认曲线决定：柔弧 → G2 默认开且选柔弧；G1 / 旧版 → G2 默认关
+    LaunchedEffect(ThemeSettings.autoBorderCurve, g2Touched) {
+        if (!hasCalibrationHistory && !g2Touched) {
+            isG2Enabled = ThemeSettings.autoBorderCurve == AutoBorderCurve.SOFT
+        }
+    }
+    val g2MenuState = rememberG2CurveMenuState()
     val calibTLX = remember { Animatable(calibPrefs.getFloat("r_tl_x", 0f)) }
     val calibTRX = remember { Animatable(calibPrefs.getFloat("r_tr_x", 0f)) }
     val calibBLX = remember { Animatable(calibPrefs.getFloat("r_bl_x", 0f)) }
@@ -234,11 +254,25 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
     }
 
     // 页内与根部两个实例共用同一份回调
-    val onToggleG2Mode: () -> Unit = {
-        val next = !isG2Enabled
-        isG2Enabled = next
-        // 注意必须调用 Editor 的 apply() 提交，只写进 Editor 是不落盘的
-        calibPrefs.edit().putBoolean("is_g2_enabled", next).apply()
+    val onOpenG2Menu: () -> Unit = { g2MenuState.openMenu() }
+    val onHoverG2Menu: (Int?) -> Unit = { index -> g2MenuState.hoverIndex = index }
+    val onReleaseG2Menu: (Int?) -> Unit = { index ->
+        g2MenuState.hoverIndex = null
+        if (index != null) {
+            g2Touched = true
+            if (index == 0) {
+                isG2Enabled = false
+                calibPrefs.edit().putBoolean("is_g2_enabled", false).apply()
+            } else {
+                val preset = G2CurvePreset.entries[index - 1]
+                isG2Enabled = true
+                calibPrefs.edit().putBoolean("is_g2_enabled", true).apply()
+                ThemeSettings.saveG2CurveKind(context, preset.kind)
+                preset.factor?.let { ThemeSettings.saveG2Curvature(context, it) }
+            }
+            // 松手命中震动由共用按钮发，这里不再重复
+            g2MenuState.closeToken++
+        }
     }
     val toggleDragMode: () -> Unit = {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -260,7 +294,10 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
     }
 
     LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage != 1 && dragAdjustMode) exitDragMode(false)
+        if (pagerState.currentPage != 1) {
+            g2MenuState.closeMenu()
+            if (dragAdjustMode) exitDragMode(false)
+        }
     }
 
     // 启动时检测圆心数据可用性（校准步骤之前）
@@ -306,6 +343,7 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
         onSecondary = lerp(oobeDarkScheme.onSecondary, oobeLightScheme.onSecondary, oobeBlend),
         secondaryContainer = lerp(oobeDarkScheme.secondaryContainer, oobeLightScheme.secondaryContainer, oobeBlend),
         onSecondaryContainer = lerp(oobeDarkScheme.onSecondaryContainer, oobeLightScheme.onSecondaryContainer, oobeBlend),
+        surfaceContainerHigh = lerp(oobeDarkScheme.surfaceContainerHigh, oobeLightScheme.surfaceContainerHigh, oobeBlend),
     )
 
     val skipAlpha by animateFloatAsState(
@@ -433,7 +471,10 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
                         useCustom = isCalibrating,
                         onCalibrationChanged = { isCalibrating = it },
                         isG2Enabled = isG2Enabled,
-                        onToggleG2 = onToggleG2Mode,
+                        onOpenG2Menu = onOpenG2Menu,
+                        onHoverG2Menu = onHoverG2Menu,
+                        onReleaseG2Menu = onReleaseG2Menu,
+                        g2MenuState = g2MenuState,
                         systemRadius = systemRadius,
                         isLinked = isLinked,
                         onLinkedChange = setLinkedMode,
@@ -624,7 +665,6 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
         OOBELiveBorderPreview(
             pagerState, realtimeThickness, realtimeSegmentLength, isDragging,
             isG2Enabled = isG2Enabled,
-            isLegacyCurveEnabled = ThemeSettings.isLegacyCurveEnabled,
             primaryColor = oobeBlendedScheme.primary,
             offTLX = calibTLX.value, offTLY = calibTLY.value,
             offTRX = calibTRX.value, offTRY = calibTRY.value,
@@ -639,6 +679,7 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
                 radiusSet = radiusSet,
                 isLinked = isLinked,
                 isG2Enabled = isG2Enabled,
+                g2CurveKind = ThemeSettings.g2CurveKind,
                 systemRadius = systemRadius,
                 strokeWidth = realtimeThickness,
                 handleColor = oobeBlendedScheme.primary,
@@ -661,11 +702,26 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
             )
         }
 
+        // 教程高亮：G2 步骤展开菜单时把按钮与菜单面板一起框进去；离开该步骤自动收起菜单
+        val g2TutorialBounds: Rect? = run {
+            val button = tutorialTargets[1]
+            val menu = g2MenuState.geometry.panelBoundsInWindow
+            if (g2MenuState.open && menu != null) {
+                if (button != null) Rect(
+                    minOf(button.left, menu.left),
+                    minOf(button.top, menu.top),
+                    maxOf(button.right, menu.right),
+                    maxOf(button.bottom, menu.bottom)
+                ) else menu
+            } else button
+        }
+        val closeG2MenuForTutorial: () -> Unit = { g2MenuState.closeMenu() }
+
         // 层级 4：教程引导
         if (tutorialActive) {
             val steps = listOf(
                 "调节模式" to "点击可切换调节模式\n全局同步调节模式下四角圆角一致\n若您的屏幕四角曲率不同可点击按钮切换为四角独立调节，该模式下可分别调整四个角至贴合手机屏幕圆角",
-                "G2 平滑圆角" to "开启后使用 G2 连续曲率算法，圆角线条更加圆润流畅，贴合屏幕物理曲率",
+                "G2 平滑圆角" to "开启后使用 G2 连续曲率算法，圆角线条更加圆润流畅，贴合屏幕物理曲率。点击可展开菜单选择曲率：柔弧（默认）/ 标准 / 贴角",
                 "拖拽调整" to "点击这个手势按钮即可进入拖拽调整模式。进入后可以直接拖动四角控制点，不需要手动计算圆角数值",
                 "基础圆角半径" to "您可通过拖动滑块，点击 +/- 按钮或点击数字调起键盘输入数字调节屏幕四个角的圆角半径大小，实时预览线条变化",
                 "卡片与调节操作说明" to "长按卡片可固定，点击重置按钮可恢复默认，点击 +/- 按钮可 ± 0.1，长按 +/- 按钮可快速连续加减",
@@ -683,27 +739,34 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
                 else -> 0
             }
 
-            TutorialOverlay(
-                currentStep = tutorialStep,
-                totalSteps = 7,
-                targetBounds = tutorialTargets[targetIndex],
-                title = steps[tutorialStep].first,
-                description = steps[tutorialStep].second,
-                onPrevious = if (tutorialStep > 0) {{ tutorialStep-- }} else null,
-                onNext = {
-                    if (tutorialStep < 6) {
-                        tutorialStep++
-                    } else {
+            Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
+                TutorialOverlay(
+                    currentStep = tutorialStep,
+                    totalSteps = 7,
+                    targetBounds = if (targetIndex == 1) g2TutorialBounds else tutorialTargets[targetIndex],
+                    title = steps[tutorialStep].first,
+                    description = steps[tutorialStep].second,
+                    onPrevious = if (tutorialStep > 0) ({
+                        if (tutorialStep == 1) closeG2MenuForTutorial()
+                        tutorialStep--
+                    }) else null,
+                    onNext = {
+                        if (tutorialStep == 1) closeG2MenuForTutorial()
+                        if (tutorialStep < 6) {
+                            tutorialStep++
+                        } else {
+                            tutorialActive = false
+                            markTutorialShown(context)
+                        }
+                    },
+                    onSkip = {
+                        if (tutorialStep == 1) closeG2MenuForTutorial()
                         tutorialActive = false
                         markTutorialShown(context)
-                    }
-                },
-                onSkip = {
-                    tutorialActive = false
-                    markTutorialShown(context)
-                },
-                isLastStep = tutorialStep == 6
-            )
+                    },
+                    isLastStep = tutorialStep == 6
+                )
+            }
         }
 
         // 拖拽调整专属教程：复用同一个 TutorialOverlay，但步骤与高亮目标完全独立。
@@ -712,7 +775,7 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
             val dragSteps = listOf(
                 "四角控制点" to "进入拖拽调整后，屏幕四个角都会出现控制点。拖动对应控制点，就能直接贴合实际屏幕圆角",
                 "全局同步调节" to "全局同步调节会让四个角保持一致，适合四角曲率基本相同的屏幕。需要分别贴合四个角时，可切换为四角独立调节分别调节",
-                "G2 平滑圆角" to "建议先开启 G2 平滑，再开始拖拽调整。开启后圆角曲线会更加连续，更贴合实际屏幕圆角",
+                "G2 平滑圆角" to "建议先开启 G2 平滑，再开始拖拽调整。点击按钮可展开菜单切换曲率：柔弧（默认）/ 标准 / 贴角",
                 "拖拽调整" to "在拖拽调整模式下，点击这个手势按钮可退出拖拽调整模式回到卡片滑块调整模式",
                 "选择调整方式" to "这里可以选择调整什么：全部调整、圆角半径、横向修正或纵向修正。“全部调整”一次拖动即可同时调整圆角半径与横纵修正，可先用它让线条轮廓大致贴合屏幕圆角，再用其它模式单独微调",
                 "拖一下就能看到变化" to "把左上角控制点向屏幕内部拖动试试看。上方这一整块就是实际调整区域，轮廓会实时变化，不需要计算数值，直接拖拽调整至与手机屏幕圆角贴合",
@@ -746,29 +809,62 @@ fun OOBEContent(onComplete: () -> Unit, onSkip: () -> Unit) {
                 else -> OOBE_DRAG_TARGET_HANDLE
             }
 
-            TutorialOverlay(
-                currentStep = dragTutorialStep,
-                totalSteps = 7,
-                targetBounds = if (dragTutorialStep == 5) demoFrame else tutorialTargets[dragTargetIndex],
-                title = dragSteps[dragTutorialStep].first,
-                description = dragSteps[dragTutorialStep].second,
-                dragDemoAnchor = tutorialTargets[OOBE_DRAG_TARGET_HANDLE],
-                onPrevious = if (dragTutorialStep > 0) ({ dragTutorialStep-- }) else null,
-                onNext = {
-                    if (dragTutorialStep < 6) {
-                        dragTutorialStep++
-                    } else {
+            Box(modifier = Modifier.fillMaxSize().zIndex(200f)) {
+                TutorialOverlay(
+                    currentStep = dragTutorialStep,
+                    totalSteps = 7,
+                    targetBounds = when {
+                        dragTutorialStep == 5 -> demoFrame
+                        dragTargetIndex == 1 -> g2TutorialBounds
+                        else -> tutorialTargets[dragTargetIndex]
+                    },
+                    title = dragSteps[dragTutorialStep].first,
+                    description = dragSteps[dragTutorialStep].second,
+                    dragDemoAnchor = tutorialTargets[OOBE_DRAG_TARGET_HANDLE],
+                    onPrevious = if (dragTutorialStep > 0) ({
+                        if (dragTutorialStep == 2) closeG2MenuForTutorial()
+                        dragTutorialStep--
+                    }) else null,
+                    onNext = {
+                        if (dragTutorialStep == 2) closeG2MenuForTutorial()
+                        if (dragTutorialStep < 6) {
+                            dragTutorialStep++
+                        } else {
+                            dragTutorialActive = false
+                            markDragTutorialShown(context)
+                        }
+                    },
+                    onSkip = {
+                        if (dragTutorialStep == 2) closeG2MenuForTutorial()
                         dragTutorialActive = false
                         markDragTutorialShown(context)
-                    }
-                },
-                onSkip = {
-                    dragTutorialActive = false
-                    markDragTutorialShown(context)
-                },
-                isLastStep = dragTutorialStep == 6,
-                showDragDemo = dragTutorialStep == 5,
-                isUserDragging = dragUserDragging
+                    },
+                    isLastStep = dragTutorialStep == 6,
+                    showDragDemo = dragTutorialStep == 5,
+                    isUserDragging = dragUserDragging
+                )
+            }
+        }
+
+        // G2 曲线菜单：与校准车间共用同一套菜单面板与收缩动画；
+        // 配色跟随 OOBE 校准页
+        MaterialTheme(colorScheme = oobeBlendedScheme) {
+            G2CurveMenuHost(
+                state = g2MenuState,
+                isG2Enabled = isG2Enabled,
+                g2Curvature = ThemeSettings.g2Curvature,
+                g2CurveKind = ThemeSettings.g2CurveKind,
+                // 拖拽模式下按钮所在页面被压暗/压层；交接回按钮绘制会被拖拽工具栏遮住，留在弹层里播完
+                handoffEnabled = !dragAdjustMode,
+                zIndex = 150f,
+                onSelect = { enabled, curveKind, curvature ->
+                    g2Touched = true
+                    isG2Enabled = enabled
+                    calibPrefs.edit().putBoolean("is_g2_enabled", enabled).apply()
+                    ThemeSettings.saveG2CurveKind(context, curveKind)
+                    ThemeSettings.saveG2Curvature(context, curvature)
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
             )
         }
     }
@@ -902,7 +998,10 @@ fun OOBECornerCalibrationStep(
     useCustom: Boolean,
     onCalibrationChanged: (Boolean) -> Unit,
     isG2Enabled: Boolean,
-    onToggleG2: () -> Unit,
+    onOpenG2Menu: () -> Unit,
+    onHoverG2Menu: (Int?) -> Unit,
+    onReleaseG2Menu: (Int?) -> Unit,
+    g2MenuState: G2CurveMenuState,
     systemRadius: Float,
     isLinked: Boolean,
     onLinkedChange: (Boolean) -> Unit,
@@ -1102,6 +1201,7 @@ fun OOBECornerCalibrationStep(
         onSecondaryContainer = lerp(darkScheme.onSecondaryContainer, lightScheme.onSecondaryContainer, blendFactor),
         outline = lerp(darkScheme.outline, lightScheme.outline, blendFactor),
         outlineVariant = lerp(darkScheme.outlineVariant, lightScheme.outlineVariant, blendFactor),
+        surfaceContainerHigh = lerp(darkScheme.surfaceContainerHigh, lightScheme.surfaceContainerHigh, blendFactor),
     )
 
     // 拖拽调整模式下页面内容整体淡出 + 轻微缩小。
@@ -1211,8 +1311,8 @@ fun OOBECornerCalibrationStep(
             }
         }
 
-        // 使用旧版曲线开关：仅当未开启自定义圆角半径时，
-        // 且设备支持新版曲线（读不到圆心数据的设备已被强制旧版曲线）时显示
+        // 曲线选项：读不到圆角数据时整块不显示（内部自动回退旧版曲线）
+        // 使用 G1 曲线关闭 = 柔弧连续曲率（默认）；打开后其下方才出现「使用旧版曲线」
         AnimatedVisibility(visible = !useCustom && ThemeSettings.isCenterDataAvailable) {
             Card(
                 modifier = Modifier
@@ -1222,20 +1322,44 @@ fun OOBECornerCalibrationStep(
                 colors = CardDefaults.cardColors(containerColor = oobeCardColor(isDark)),
                 border = BorderStroke(1.dp, oobeCardBorder(isDark))
             ) {
-                Row(
-                    modifier = Modifier.padding(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("使用旧版曲线", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                    Switch(
-                        checked = ThemeSettings.isLegacyCurveEnabled,
-                        onCheckedChange = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            ThemeSettings.saveLegacyCurveConfig(context, it)
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("使用 G1 曲线", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = if (ThemeSettings.useG1CurveEnabled) "当前使用系统圆弧曲线" else "关闭时使用柔弧连续曲率（默认）",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
                         }
-                    )
+                        Switch(
+                            checked = ThemeSettings.useG1CurveEnabled,
+                            onCheckedChange = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                ThemeSettings.saveUseG1CurveConfig(context, it)
+                            }
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = ThemeSettings.useG1CurveEnabled,
+                        enter = expandVertically(tween(300)) + fadeIn(tween(300)),
+                        exit = shrinkVertically(tween(300)) + fadeOut(tween(300))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(top = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("使用旧版曲线", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Switch(
+                                checked = ThemeSettings.isLegacyCurveEnabled,
+                                onCheckedChange = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    ThemeSettings.saveLegacyCurveConfig(context, it)
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1290,7 +1414,10 @@ fun OOBECornerCalibrationStep(
                         isG2Enabled = isG2Enabled,
                         dragAdjustMode = dragAdjustMode,
                         onLinkedChange = { onToggleLinked() },
-                        onToggleG2 = onToggleG2,
+                        onOpenG2Menu = onOpenG2Menu,
+                        onHoverG2Menu = onHoverG2Menu,
+                        onReleaseG2Menu = onReleaseG2Menu,
+                        g2MenuState = g2MenuState,
                         onToggleDrag = onToggleDrag,
                         lightScheme = lightScheme,
                         tutorialTargets = tutorialTargets
@@ -1454,7 +1581,10 @@ internal fun OOBECalibrationControlRow(
     isG2Enabled: Boolean,
     dragAdjustMode: Boolean,
     onLinkedChange: (Boolean) -> Unit,
-    onToggleG2: () -> Unit,
+    onOpenG2Menu: () -> Unit,
+    onHoverG2Menu: (Int?) -> Unit,
+    onReleaseG2Menu: (Int?) -> Unit,
+    g2MenuState: G2CurveMenuState,
     onToggleDrag: () -> Unit,
     lightScheme: ColorScheme,
     tutorialTargets: MutableMap<Int, Rect>
@@ -1494,34 +1624,22 @@ internal fun OOBECalibrationControlRow(
             targetValue = if (isG2Enabled) lightScheme.onPrimary else lightScheme.onSurfaceVariant,
             animationSpec = tween(300), label = "g2Ct"
         )
-        Button(
-            onClick = {
-                onToggleG2()
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            },
-            shape = G2Shapes.gridCard,
-            colors = ButtonDefaults.buttonColors(containerColor = g2BgColor, contentColor = g2ContentColor),
-            modifier = Modifier
-                .onGloballyPositioned { coords ->
-                    val pos = coords.positionInWindow()
-                    tutorialTargets[1] = Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
-                }
-                .weight(0.8f).height(44.dp),
-            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
-        ) {
-            // 字号过大时 "开/关" 会被挤到第二行并被按钮高度裁掉：
-            // 单行显示 + 溢出时按 0.9 等比缩小字号，直到塞进按钮
-            var g2TextSize by remember { mutableStateOf(13f) }
-            Text(
-                text = if (isG2Enabled) "G2平滑:开" else "G2平滑:关",
-                fontWeight = FontWeight.Bold, fontSize = g2TextSize.sp,
-                maxLines = 1,
-                softWrap = false,
-                onTextLayout = { result ->
-                    if (result.hasVisualOverflow && g2TextSize > 8f) g2TextSize *= 0.9f
-                }
-            )
-        }
+        G2CurveButton(
+            modifier = Modifier.weight(0.8f).height(44.dp),
+            isG2Enabled = isG2Enabled,
+            g2CurveKind = ThemeSettings.g2CurveKind,
+            g2Curvature = ThemeSettings.g2Curvature,
+            containerColor = g2BgColor,
+            contentColor = g2ContentColor,
+            menuState = g2MenuState,
+            onOpenMenu = onOpenG2Menu,
+            onHoverMenu = onHoverG2Menu,
+            onReleaseMenu = onReleaseG2Menu,
+            onPositioned = { coords ->
+                val pos = coords.positionInWindow()
+                tutorialTargets[1] = Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+            }
+        )
 
         // 拖拽调整入口：进入后隐藏本页内容与悬浮底栏，只留圆角轮廓与四角控制点
         val dragBtnBgColor by animateColorAsState(
@@ -2184,7 +2302,6 @@ fun OOBELiveBorderPreview(
     realtimeSegmentLength: Float = if (ThemeSettings.multiColorSegmentLength == 0f) 1f else ThemeSettings.multiColorSegmentLength,
     isDragging: Boolean = false,
     isG2Enabled: Boolean = false,
-    isLegacyCurveEnabled: Boolean = false,
     primaryColor: Color = MaterialTheme.colorScheme.primary,
     fixedAlpha: Float? = null,
     offTLX: Float = 0f, offTLY: Float = 0f,
@@ -2251,60 +2368,103 @@ fun OOBELiveBorderPreview(
 
         val path = androidx.compose.ui.graphics.Path()
 
-        if (isG2Enabled && ThemeSettings.useCustomRadius) {
-            val p = 1.4f
-            val c = 0.45f
-            path.moveTo(L + p * tlX, T)
-            path.lineTo(R - p * trX, T)
-            path.cubicTo(R - c * trX, T, R, T + c * trY, R, T + p * trY)
-            path.lineTo(R, B - p * brY)
-            path.cubicTo(R, B - c * brY, R - c * brX, B, R - p * brX, B)
-            path.lineTo(L + p * blX, B)
-            path.cubicTo(L + c * blX, B, L, B - c * blY, L, B - p * blY)
-            path.lineTo(L, T + p * tlY)
-            path.cubicTo(L, T + c * tlY, L + c * tlX, T, L + p * tlX, T)
-            path.close()
-        } else if (!ThemeSettings.useCustomRadius && !isLegacyCurveEnabled) {
-            // === arcTo+center: 用圆心精确定位每个角的圆弧 ===
-            val act = context as? android.app.Activity
-            val insets = act?.window?.decorView?.rootWindowInsets
-            val tlRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)
-            val trRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT)
-            val brRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT)
-            val blRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT)
+        val softRadii = floatArrayOf(tlX, trX, brX, blX)
+        val softRadiiY = floatArrayOf(tlY, trY, brY, blY)
 
-            fun cx(rc: android.view.RoundedCorner?, fallback: Float): Float =
-                rc?.center?.x?.toFloat() ?: fallback
-            fun cy(rc: android.view.RoundedCorner?, fallback: Float): Float =
-                rc?.center?.y?.toFloat() ?: fallback
-            fun rx(rc: android.view.RoundedCorner?): Float =
-                ((rc?.radius?.toFloat() ?: 100f) - offset).coerceAtLeast(0f)
-
-            val tlCX = cx(tlRC, L + 100f); val tlCY = cy(tlRC, T + 100f); val tlR = rx(tlRC)
-            val trCX = cx(trRC, R - 100f); val trCY = cy(trRC, T + 100f); val trR = rx(trRC)
-            val brCX = cx(brRC, R - 100f); val brCY = cy(brRC, B - 100f); val brR = rx(brRC)
-            val blCX = cx(blRC, L + 100f); val blCY = cy(blRC, B - 100f); val blR = rx(blRC)
-
-            path.moveTo(tlCX, T)
-            path.lineTo(trCX, T)
-            path.arcTo(androidx.compose.ui.geometry.Rect(trCX - trR, trCY - trR, trCX + trR, trCY + trR), 270f, 90f, false)
-            path.lineTo(R, brCY)
-            path.arcTo(androidx.compose.ui.geometry.Rect(brCX - brR, brCY - brR, brCX + brR, brCY + brR), 0f, 90f, false)
-            path.lineTo(blCX, B)
-            path.arcTo(androidx.compose.ui.geometry.Rect(blCX - blR, blCY - blR, blCX + blR, blCY + blR), 90f, 90f, false)
-            path.lineTo(L, tlCY)
-            path.arcTo(androidx.compose.ui.geometry.Rect(tlCX - tlR, tlCY - tlR, tlCX + tlR, tlCY + tlR), 180f, 90f, false)
-            path.close()
-        } else {
-            path.addRoundRect(
-                androidx.compose.ui.geometry.RoundRect(
-                    left = L, top = T, right = R, bottom = B,
-                    topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(tlX, tlY),
-                    topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(trX, trY),
-                    bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(brX, brY),
-                    bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(blX, blY)
+        if (ThemeSettings.useCustomRadius) {
+            if (isG2Enabled && ThemeSettings.g2CurveKind == ThemeSettings.G2_CURVE_SOFT) {
+                path.addPath(buildSoftBorderPath(L, T, R, B, softRadii, softRadiiY))
+            } else if (isG2Enabled) {
+                val p = 1.4f
+                val c = ThemeSettings.g2Curvature
+                path.moveTo(L + p * tlX, T)
+                path.lineTo(R - p * trX, T)
+                path.cubicTo(R - c * trX, T, R, T + c * trY, R, T + p * trY)
+                path.lineTo(R, B - p * brY)
+                path.cubicTo(R, B - c * brY, R - c * brX, B, R - p * brX, B)
+                path.lineTo(L + p * blX, B)
+                path.cubicTo(L + c * blX, B, L, B - c * blY, L, B - p * blY)
+                path.lineTo(L, T + p * tlY)
+                path.cubicTo(L, T + c * tlY, L + c * tlX, T, L + p * tlX, T)
+                path.close()
+            } else {
+                path.addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        left = L, top = T, right = R, bottom = B,
+                        topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(tlX, tlY),
+                        topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(trX, trY),
+                        bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(brX, brY),
+                        bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(blX, blY)
+                    )
                 )
-            )
+            }
+        } else {
+            when (ThemeSettings.autoBorderCurve) {
+                AutoBorderCurve.SOFT -> {
+                    val act = context as? android.app.Activity
+                    val insets = act?.window?.decorView?.rootWindowInsets
+                    val corners = intArrayOf(
+                        android.view.RoundedCorner.POSITION_TOP_LEFT,
+                        android.view.RoundedCorner.POSITION_TOP_RIGHT,
+                        android.view.RoundedCorner.POSITION_BOTTOM_RIGHT,
+                        android.view.RoundedCorner.POSITION_BOTTOM_LEFT
+                    )
+                    val radii = FloatArray(4) { i ->
+                        val rc = insets?.getRoundedCorner(corners[i])
+                        ((rc?.radius?.toFloat() ?: tlX) - offset).coerceAtLeast(0f)
+                    }
+                    path.addPath(
+                        buildSoftBorderPath(
+                            L, T, R, B,
+                            floatArrayOf(radii[0], radii[1], radii[2], radii[3]),
+                            floatArrayOf(radii[0], radii[1], radii[2], radii[3])
+                        )
+                    )
+                }
+                AutoBorderCurve.G1 -> {
+                    // === arcTo+center: 用圆心精确定位每个角的圆弧 ===
+                    val act = context as? android.app.Activity
+                    val insets = act?.window?.decorView?.rootWindowInsets
+                    val tlRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)
+                    val trRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT)
+                    val brRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT)
+                    val blRC = insets?.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT)
+
+                    fun cx(rc: android.view.RoundedCorner?, fallback: Float): Float =
+                        rc?.center?.x?.toFloat() ?: fallback
+                    fun cy(rc: android.view.RoundedCorner?, fallback: Float): Float =
+                        rc?.center?.y?.toFloat() ?: fallback
+                    fun rx(rc: android.view.RoundedCorner?): Float =
+                        ((rc?.radius?.toFloat() ?: 100f) - offset).coerceAtLeast(0f)
+
+                    val tlCX = cx(tlRC, L + 100f); val tlCY = cy(tlRC, T + 100f); val tlR = rx(tlRC)
+                    val trCX = cx(trRC, R - 100f); val trCY = cy(trRC, T + 100f); val trR = rx(trRC)
+                    val brCX = cx(brRC, R - 100f); val brCY = cy(brRC, B - 100f); val brR = rx(brRC)
+                    val blCX = cx(blRC, L + 100f); val blCY = cy(blRC, B - 100f); val blR = rx(blRC)
+
+                    path.moveTo(tlCX, T)
+                    path.lineTo(trCX, T)
+                    path.arcTo(androidx.compose.ui.geometry.Rect(trCX - trR, trCY - trR, trCX + trR, trCY + trR), 270f, 90f, false)
+                    path.lineTo(R, brCY)
+                    path.arcTo(androidx.compose.ui.geometry.Rect(brCX - brR, brCY - brR, brCX + brR, brCY + brR), 0f, 90f, false)
+                    path.lineTo(blCX, B)
+                    path.arcTo(androidx.compose.ui.geometry.Rect(blCX - blR, blCY - blR, blCX + blR, blCY + blR), 90f, 90f, false)
+                    path.lineTo(L, tlCY)
+                    path.arcTo(androidx.compose.ui.geometry.Rect(tlCX - tlR, tlCY - tlR, tlCX + tlR, tlCY + tlR), 180f, 90f, false)
+                    path.close()
+                }
+                AutoBorderCurve.LEGACY -> {
+                    path.addRoundRect(
+                        androidx.compose.ui.geometry.RoundRect(
+                            left = L, top = T, right = R, bottom = B,
+                            topLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(tlX, tlY),
+                            topRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(trX, trY),
+                            bottomRightCornerRadius = androidx.compose.ui.geometry.CornerRadius(brX, brY),
+                            bottomLeftCornerRadius = androidx.compose.ui.geometry.CornerRadius(blX, blY)
+                        )
+                    )
+                }
+            }
         }
 
         // 绘制测试线条颜色

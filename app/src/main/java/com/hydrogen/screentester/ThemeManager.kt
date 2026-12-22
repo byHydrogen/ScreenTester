@@ -16,6 +16,9 @@ enum class DarkModeConfig { FOLLOW_SYSTEM, LIGHT, DARK }
 // HIGH —— 内存 ≥ 8GB 或性能分级 ≥ S：再加底栏模糊（常驻实时模糊）
 enum class PerfTier { LOW, MID, HIGH }
 
+// 系统默认模式下实际绘制的圆角曲线
+enum class AutoBorderCurve { SOFT, G1, LEGACY }
+
 // 预设方案枚举
 enum class PresetScheme {
     RAINBOW,      // 彩虹色
@@ -101,6 +104,32 @@ object ThemeSettings {
     var isDragAdjustModeEnabled by mutableStateOf(false)
     var isCalibrationLinked by mutableStateOf(true)
 
+    // 自定义平滑曲线的曲线族：soft = 柔弧（连续曲率，默认），g2 = 原有 G2 单段三次曲线
+    const val G2_CURVE_SOFT = "soft"
+    const val G2_CURVE_G2 = "g2"
+    var g2CurveKind by mutableStateOf(G2_CURVE_SOFT)
+
+    // G2 平滑圆角的曲率控制点（仅 G2 曲线使用；0.45 = 标准，越小越贴角）
+    var g2Curvature by mutableFloatStateOf(0.45f)
+
+    // 旧版曲线 drawRoundRect (在 G1 开关打开时可选)
+    var isLegacyCurveEnabled by mutableStateOf(false)
+
+    // 是否改用 G1 圆弧（关闭 = 柔弧连续曲率，默认）
+    var useG1CurveEnabled by mutableStateOf(false)
+
+    // 是否能读取到屏幕圆角数据（任一角读不到就回退旧版曲线）
+    var isCenterDataAvailable by mutableStateOf(true)
+
+    // 系统默认模式实际使用的曲线：数据不可用一律旧版；否则按 G1 开关与旧版开关决定
+    val autoBorderCurve: AutoBorderCurve
+        get() = when {
+            !isCenterDataAvailable -> AutoBorderCurve.LEGACY
+            !useG1CurveEnabled -> AutoBorderCurve.SOFT
+            isLegacyCurveEnabled -> AutoBorderCurve.LEGACY
+            else -> AutoBorderCurve.G1
+        }
+
     // 线条粗细存储，默认 5.0 像素
     var testLineThickness by mutableFloatStateOf(5f)
 
@@ -116,14 +145,27 @@ object ThemeSettings {
     var longPressExitEnabled by mutableStateOf(true)
     var longPressExitSeconds by mutableIntStateOf(5)
 
-    // 使用旧版曲线 (drawRoundRect)，关闭则使用 arcTo+center 精确圆弧
-    var isLegacyCurveEnabled by mutableStateOf(false)
+    // 老版本（没有 g2_curve_kind 键）保存过 G2 开关的，默认沿用原 G2 标准曲线；全新用户默认柔弧
+    fun loadG2CurveKind(prefs: android.content.SharedPreferences): String =
+        prefs.getString("g2_curve_kind", null)
+            ?: if (prefs.contains("is_g2_enabled")) G2_CURVE_G2 else G2_CURVE_SOFT
 
-    // 是否能读取到屏幕圆角圆心数据（检测不到时自动强制旧版曲线）
-    var isCenterDataAvailable by mutableStateOf(true)
+    fun isG2Enabled(prefs: android.content.SharedPreferences): Boolean =
+        if (prefs.contains("is_g2_enabled")) prefs.getBoolean("is_g2_enabled", false)
+        else !prefs.contains("calibration_is_linked") && autoBorderCurve == AutoBorderCurve.SOFT
+
+    // 两档 G2 预设
+    fun normalizeG2Curvature(value: Float): Float =
+        if (kotlin.math.abs(value - 0.30f) < kotlin.math.abs(value - 0.45f)) 0.30f else 0.45f
 
     // 主页测试项视图模式：true=网格模式，false=列表模式
     var isGridView by mutableStateOf(false)
+
+    var rulerManualCalEnabled by mutableStateOf(false)
+    var rulerCalPxPerMm by mutableFloatStateOf(-1f)
+    var rulerCalShortPx by mutableIntStateOf(-1)
+    var rulerCalLongPx by mutableIntStateOf(-1)
+    var rulerUnitInch by mutableStateOf(false)
 
     // 渐变色条模式状态
     var isMultiColorMode by mutableStateOf(false)
@@ -305,10 +347,64 @@ object ThemeSettings {
         }
     }
 
+    // 保存「使用 G1 曲线」开关
+    fun saveUseG1CurveConfig(context: Context, enabled: Boolean) {
+        useG1CurveEnabled = enabled
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            putBoolean("use_g1_curve_enabled", enabled)
+        }
+    }
+
+    // 保存自定义平滑曲线类型（柔弧 / G2）
+    fun saveG2CurveKind(context: Context, kind: String) {
+        g2CurveKind = if (kind == G2_CURVE_G2) G2_CURVE_G2 else G2_CURVE_SOFT
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            putString("g2_curve_kind", g2CurveKind)
+        }
+    }
+
     // 保存视图模式设置
     fun saveGridViewConfig(context: Context, enabled: Boolean) {
         isGridView = enabled
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit { putBoolean("is_grid_view", enabled) }
+    }
+
+    fun saveRulerManualCalEnabled(context: Context, enabled: Boolean) {
+        rulerManualCalEnabled = enabled
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            putBoolean("ruler_manual_cal_enabled", enabled)
+        }
+    }
+
+    fun saveRulerCalibration(context: Context, pxPerMm: Float, shortPx: Int, longPx: Int) {
+        rulerCalPxPerMm = pxPerMm
+        rulerCalShortPx = shortPx
+        rulerCalLongPx = longPx
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            putFloat("ruler_cal_px_per_mm", pxPerMm)
+            putInt("ruler_cal_short_px", shortPx)
+            putInt("ruler_cal_long_px", longPx)
+        }
+    }
+
+    fun clearRulerCalibration(context: Context) {
+        rulerManualCalEnabled = false
+        rulerCalPxPerMm = -1f
+        rulerCalShortPx = -1
+        rulerCalLongPx = -1
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            remove("ruler_manual_cal_enabled")
+            remove("ruler_cal_px_per_mm")
+            remove("ruler_cal_short_px")
+            remove("ruler_cal_long_px")
+        }
+    }
+
+    fun saveRulerUnitInch(context: Context, isInch: Boolean) {
+        rulerUnitInch = isInch
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            putBoolean("ruler_unit_inch", isInch)
+        }
     }
 
     // 保存渐变色条模式开关
@@ -486,6 +582,16 @@ object ThemeSettings {
         }
     }
 
+    fun saveG2Curvature(context: Context, value: Float) {
+        g2Curvature = normalizeG2Curvature(value)
+        context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            putFloat("g2_curvature", g2Curvature)
+        }
+    }
+
+    var isLoaded = false
+        private set
+
     // App每次启动时读取所有设置
     fun loadConfig(context: Context) {
         val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -506,19 +612,24 @@ object ThemeSettings {
         longPressExitEnabled = prefs.getBoolean("long_press_exit_enabled", true)
         longPressExitSeconds = prefs.getInt("long_press_exit_seconds", 5).coerceIn(3, 20)
 
-        // 读取旧版曲线设置
+        // 读取曲线设置：老版本开过「使用旧版曲线」的升级后保持旧版生效（G1 开关一并开启）
         isLegacyCurveEnabled = prefs.getBoolean("is_legacy_curve_enabled", false)
+        useG1CurveEnabled = prefs.getBoolean("use_g1_curve_enabled", isLegacyCurveEnabled)
 
-        // 读取圆心数据检测结果（首次检测前不存在该 key，检测后保存）
+        // 读取圆角数据可用性检测结果（默认不可用，启动后由 checkCenterDataAvailability 重新检测）
         if (prefs.contains("is_center_data_available")) {
-            isCenterDataAvailable = prefs.getBoolean("is_center_data_available", true)
-            if (!isCenterDataAvailable && !isLegacyCurveEnabled) {
-                isLegacyCurveEnabled = true
-            }
+            isCenterDataAvailable = prefs.getBoolean("is_center_data_available", false)
         }
 
         // 读取视图模式设置
         isGridView = prefs.getBoolean("is_grid_view", false)
+
+        // 读取屏幕直尺设置
+        rulerManualCalEnabled = prefs.getBoolean("ruler_manual_cal_enabled", false)
+        rulerCalPxPerMm = prefs.getFloat("ruler_cal_px_per_mm", -1f)
+        rulerCalShortPx = prefs.getInt("ruler_cal_short_px", -1)
+        rulerCalLongPx = prefs.getInt("ruler_cal_long_px", -1)
+        rulerUnitInch = prefs.getBoolean("ruler_unit_inch", false)
 
         // 读取设置页线条预览开关
         isSettingsLinePreviewEnabled = prefs.getBoolean("settings_line_preview", true)
@@ -623,6 +734,8 @@ object ThemeSettings {
         // 读取圆角校准页最近一次使用的拖拽调整模式
         isDragAdjustModeEnabled = prefs.getBoolean("drag_adjust_mode_enabled", false)
         isCalibrationLinked = prefs.getBoolean("calibration_is_linked", true)
+        g2CurveKind = loadG2CurveKind(prefs)
+        g2Curvature = normalizeG2Curvature(prefs.getFloat("g2_curvature", 0.45f))
 
         // 读取预设列表：首次运行初始化默认 12 色；
         // 3.0 预设扩充迁移：往已有列表追加新增的 6 色（已手动添加过的不重复，
@@ -662,24 +775,25 @@ object ThemeSettings {
         bgUserPresets = bgPresetStr.split(",").mapNotNull { it.toIntOrNull() }
         val bgRemovedStr = prefs.getString("test_line_bg_removed_presets", "") ?: ""
         bgRemovedPresets = bgRemovedStr.split(",").mapNotNull { it.toIntOrNull() }.toSet()
+        isLoaded = true
     }
 
-    // 检测屏幕圆角圆心数据是否可用
+    // 检测屏幕四角圆角数据是否可用：任一角读不到就视为不可用（系统默认模式回退旧版曲线）
     fun checkCenterDataAvailability(view: android.view.View) {
-        val context = view.context
-        val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        if (prefs.contains("is_center_data_available")) return  // 已检测过，跳过
-
         val insets = view.rootWindowInsets ?: return
-        val tl = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT)
-        val tr = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT)
-        val br = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT)
-        val bl = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT)
-        val available = tl?.center != null && tr?.center != null && br?.center != null && bl?.center != null
+        val positions = intArrayOf(
+            android.view.RoundedCorner.POSITION_TOP_LEFT,
+            android.view.RoundedCorner.POSITION_TOP_RIGHT,
+            android.view.RoundedCorner.POSITION_BOTTOM_RIGHT,
+            android.view.RoundedCorner.POSITION_BOTTOM_LEFT
+        )
+        val available = positions.all { p ->
+            val rc = insets.getRoundedCorner(p)
+            rc != null && rc.radius > 0
+        }
         isCenterDataAvailable = available
-        prefs.edit { putBoolean("is_center_data_available", available) }
-        if (!available && !isLegacyCurveEnabled) {
-            isLegacyCurveEnabled = true
+        view.context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit {
+            putBoolean("is_center_data_available", available)
         }
     }
 
