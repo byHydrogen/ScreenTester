@@ -944,6 +944,7 @@ fun SettingsPage(
         if (SettingsNavRequests.preScrollRequestId == 0) return@LaunchedEffect
         // item 4 = "自定义黑边遮挡测试"卡片（0=Spacer、1=标题、2=外观设置、3=测试亮度、4=本卡片）
         listState.scrollToItem(4)
+        SettingsNavRequests.preScrollRequestId = 0
     }
 
     // 横幅引导：展开板块 → 动画滚动 → 停稳后高亮"使用旧版曲线"开关
@@ -968,6 +969,7 @@ fun SettingsPage(
         }
         delay(300)                                    // 停稳后再高亮
         legacyCurveFlash = true
+        SettingsNavRequests.guideRequestId = 0
     }
 
     val topBarAlpha by animateFloatAsState(

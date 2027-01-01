@@ -306,6 +306,9 @@ fun MainContainer() {
         threePageState.animateToPage(target)
         snapshotFlow { threePageState.isAnimatingPage }.first { !it }
         if (target == 1) SettingsNavRequests.guideRequestId++
+        // 请求消费后清零，避免旋转重建时重放
+        SettingsNavRequests.targetPage = null
+        SettingsNavRequests.pageRequestId = 0
     }
 
     Box(
