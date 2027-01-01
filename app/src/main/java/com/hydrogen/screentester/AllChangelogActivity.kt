@@ -38,10 +38,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -87,20 +90,34 @@ class AllChangelogActivity : ComponentActivity() {
 
 data class LogLineItem(val tag: String?, val mainText: String, val subText: String?)
 
-// 顶部内容渐隐：不着色，只把内容按竖向遮罩淡出
-internal fun Modifier.fadeOutAtTop(fadeEnd: Dp, strength: () -> Float = { 1f }): Modifier = this
-    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
+// 顶部内容渐隐：不着色，只把内容按竖向遮罩淡出（离屏层左右各扩 72dp，避免甩尾横移被裁）
+internal fun Modifier.fadeOutAtTop(fadeEnd: Dp, strength: () -> Float = { 1f }): Modifier {
+    val layerPaint = Paint()
+    return this.drawWithContent {
         val s = strength().coerceIn(0f, 1f)
-        drawRect(
-            brush = Brush.verticalGradient(
-                0f to Color.Black.copy(alpha = 1f - s),
-                (fadeEnd.toPx() / size.height).coerceIn(0.01f, 1f) to Color.Black
-            ),
-            blendMode = BlendMode.DstIn
-        )
+        if (s <= 0.001f) {
+            drawContent()
+            return@drawWithContent
+        }
+        val overflowPx = 72.dp.toPx()
+        val layerRect = Rect(-overflowPx, 0f, size.width + overflowPx, size.height)
+        drawContext.canvas.saveLayer(layerRect, layerPaint)
+        try {
+            drawContent()
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = 1f - s),
+                    (fadeEnd.toPx() / size.height).coerceIn(0.01f, 1f) to Color.Black
+                ),
+                topLeft = Offset(-overflowPx, 0f),
+                size = Size(size.width + overflowPx * 2f, size.height),
+                blendMode = BlendMode.DstIn
+            )
+        } finally {
+            drawContext.canvas.restore()
+        }
     }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 internal val changelogEntries = listOf(
